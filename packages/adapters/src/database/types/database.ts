@@ -127,6 +127,7 @@ export interface ScoutAlertDatabase {
     lease_token: Generated<string | null>;
     lease_until: Generated<Timestamp | null>;
     attempts: Generated<number>;
+    dispatch_generation: Generated<number>;
   };
   opportunity_sources: {
     kind: Generated<"job" | "client_request">;
@@ -174,6 +175,8 @@ export interface ScoutAlertDatabase {
       | "cancelled"
       | "coverage_unavailable";
     started_at: Generated<Timestamp>;
+    dispatch_generation: Generated<number>;
+    resumed_at: Generated<Timestamp | null>;
     finished_at: Timestamp | null;
     match_count: Generated<number>;
   };
