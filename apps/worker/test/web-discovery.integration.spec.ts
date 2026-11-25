@@ -194,6 +194,63 @@ describe.skipIf(!enabled)(
       throw new Error("adaptive_fixture_did_not_settle");
     }
 
+    it("continues an interrupted web search from its next operation with one renewed deadline", async () => {
+      const scout = await fixture();
+      const event = await db
+        .selectFrom("outbox_events")
+        .select("id")
+        .where("aggregate_id", "=", scout.scoutId)
+        .executeTakeFirstOrThrow();
+      const request = { ...scout, runId: event.id };
+      const provider = { ...capability, id: randomUUID() };
+      await open(request, provider);
+      const first = await records.claim(request, limits);
+      if (first.status !== "claimed") {
+        throw new Error("expected first search operation");
+      }
+      await records.complete(first.key, first.token, {
+        ...result(),
+        observations: [],
+      });
+      await sql`UPDATE web_discovery_cases SET deadline=now()-interval '2 hours' WHERE id=${event.id}::uuid`.execute(
+        db,
+      );
+      expect(await records.claim(request, limits)).toEqual({ status: "done" });
+
+      await sql`UPDATE outbox_events SET dispatch_generation=1 WHERE id=${event.id}::uuid`.execute(
+        db,
+      );
+      const resumed = { ...request, dispatchGeneration: 1 };
+      await open(resumed, provider);
+      const deadline = () =>
+        sql<{
+          until: string;
+        }>`SELECT deadline::text AS until FROM web_discovery_cases
+        WHERE id=${event.id}::uuid AND dispatch_generation=1 AND deadline>now() AND status='searching'`.execute(
+          db,
+        );
+      const until = (await deadline()).rows[0]?.until;
+      expect(until).toBeDefined();
+      expect(await records.context(request)).toBeNull();
+      expect(await records.claim(request, limits)).toEqual({ status: "done" });
+      await open(resumed, provider);
+      expect((await deadline()).rows[0]?.until).toBe(until);
+      expect(await records.claim(resumed, limits)).toEqual({
+        status: "progress",
+      });
+      const usage = await sql<{
+        requests: number;
+      }>`SELECT requests FROM web_discovery_usage WHERE provider=${provider.id}`.execute(
+        db,
+      );
+      expect(usage.rows).toEqual([{ requests: 1 }]);
+      const next = await records.claim(resumed, limits);
+      expect(next.status).toBe("claimed");
+      if (next.status === "claimed") {
+        expect(next.key).not.toBe(first.key);
+      }
+    });
+
     it("persists an unreadable PDF as incomplete instead of losing its source operation to a JSONB encoding error", async () => {
       const request = await fixture();
       const url = "https://pdf-null.example.org/product-design.pdf";

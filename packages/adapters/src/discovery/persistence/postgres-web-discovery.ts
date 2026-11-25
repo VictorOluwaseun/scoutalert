@@ -18,6 +18,7 @@ import {
 import type { SearchDraft } from "@repo/core/onboarding";
 import type { ScoutRunRequest } from "@repo/core/scouting";
 import type { ScoutAlertDatabase } from "../../database/types/database.js";
+import { currentDiscoveryAdmission } from "../../scouting/persistence/current-discovery-admission.js";
 import { discoveryKey } from "./discovery-identities.js";
 import { PostgresDiscoveryLeadRepository } from "./postgres-discovery-leads.js";
 import { PostgresDiscoveryExplorationRepository } from "./postgres-discovery-exploration.js";
@@ -84,6 +85,7 @@ export class PostgresWebDiscoveryRepository extends WebDiscoveryRepository {
       .where("owner_id", "=", request.ownerId)
       .where("version", "=", request.version)
       .where("status", "=", "active")
+      .where(currentDiscoveryAdmission(request))
       .executeTakeFirst();
 
     return result?.search ?? null;
@@ -99,7 +101,7 @@ export class PostgresWebDiscoveryRepository extends WebDiscoveryRepository {
     return result.rows[0]?.plan ?? null;
   }
 
-  /** Creates one case per workflow identity and freezes its public query semantics and capability version. */
+  /** Freezes the original plan and operation keys. A newly admitted retry gives its unfinished case one bounded period to resume. */
   async open(
     request: ScoutRunRequest,
     plan: DiscoveryPlan,
@@ -121,13 +123,14 @@ export class PostgresWebDiscoveryRepository extends WebDiscoveryRepository {
       const inserted = await sql<{
         id: string;
         epoch: number;
-      }>`INSERT INTO web_discovery_cases(id,scout_id,owner_id,scout_version,plan,capability,provider,status,reason,deadline,finished_at)
-        VALUES(${request.runId}::uuid,${request.scoutId}::uuid,${request.ownerId}::uuid,${request.version},${JSON.stringify(plan)}::jsonb,${capability ? JSON.stringify(capability) : null}::jsonb,${capability?.id ?? null},${status},${reason},now()+make_interval(secs=>${plan.deadlineSeconds}),CASE WHEN ${reason}::text IS NULL THEN NULL ELSE now() END)
+      }>`INSERT INTO web_discovery_cases(id,scout_id,owner_id,scout_version,plan,capability,provider,status,reason,deadline,finished_at,dispatch_generation)
+        VALUES(${request.runId}::uuid,${request.scoutId}::uuid,${request.ownerId}::uuid,${request.version},${JSON.stringify(plan)}::jsonb,${capability ? JSON.stringify(capability) : null}::jsonb,${capability?.id ?? null},${status},${reason},now()+make_interval(secs=>${plan.deadlineSeconds}),CASE WHEN ${reason}::text IS NULL THEN NULL ELSE now() END,${request.dispatchGeneration ?? 0})
         ON CONFLICT(id) DO NOTHING RETURNING id,floor(extract(epoch FROM started_at)/1800)::integer AS epoch`.execute(
         tx,
       );
 
       if (!inserted.rows.length) {
+        await this.resumeInterruptedCase(tx, request, capability);
         await sql`UPDATE web_discovery_cases SET status='cancelled',reason='provider_configuration_changed',finished_at=now() WHERE id=${request.runId}::uuid AND owner_id=${request.ownerId}::uuid AND status='searching' AND capability IS DISTINCT FROM ${capability ? JSON.stringify(capability) : null}::jsonb`.execute(
           tx,
         );
@@ -183,7 +186,7 @@ export class PostgresWebDiscoveryRepository extends WebDiscoveryRepository {
     return this.db.transaction().execute(async (tx) => {
       await lockWebSources(tx);
       if (!(await this.current(tx, request))) {
-        await sql`UPDATE web_discovery_cases SET status='cancelled',reason='superseded',finished_at=now() WHERE id=${request.runId}::uuid AND scout_id=${request.scoutId}::uuid AND owner_id=${request.ownerId}::uuid AND status='searching'`.execute(
+        await sql`UPDATE web_discovery_cases SET status='cancelled',reason='superseded',finished_at=now() WHERE id=${request.runId}::uuid AND scout_id=${request.scoutId}::uuid AND owner_id=${request.ownerId}::uuid AND status='searching' AND ${currentDiscoveryAdmission(request)}`.execute(
           tx,
         );
         return { status: "done" };
@@ -359,12 +362,38 @@ export class PostgresWebDiscoveryRepository extends WebDiscoveryRepository {
     tx: Kysely<ScoutAlertDatabase>,
     request: ScoutRunRequest,
   ): Promise<boolean> {
-    const found =
-      await sql`SELECT id FROM scouts WHERE id=${request.scoutId}::uuid AND owner_id=${request.ownerId}::uuid AND version=${request.version} AND status='active' FOR UPDATE`.execute(
+    const scout =
+      await sql`SELECT id FROM scouts WHERE id=${request.scoutId}::uuid AND owner_id=${request.ownerId}::uuid
+      AND version=${request.version} AND status='active' FOR UPDATE`.execute(
         tx,
       );
+    if (!scout.rows.length) {
+      return false;
+    }
 
-    return found.rows.length > 0;
+    // A reconciliation may have changed the admission while this transaction was waiting for the scout lock.
+    const admitted = await sql<{
+      current: boolean;
+    }>`SELECT ${currentDiscoveryAdmission(request)} AS current`.execute(tx);
+    return admitted.rows[0]!.current;
+  }
+
+  /** Renews only unfinished work on this generation's first open, preserving paid operations, exhausted budgets and terminal results. */
+  private async resumeInterruptedCase(
+    tx: Kysely<ScoutAlertDatabase>,
+    request: ScoutRunRequest,
+    capability: SearchCapability | null,
+  ): Promise<void> {
+    if (!request.dispatchGeneration || !capability) {
+      return;
+    }
+    await sql`UPDATE web_discovery_cases SET dispatch_generation=${request.dispatchGeneration},
+      status='searching',reason=NULL,finished_at=NULL,deadline=now()+make_interval(secs=>(plan->>'deadlineSeconds')::integer)
+      WHERE id=${request.runId}::uuid AND owner_id=${request.ownerId}::uuid AND dispatch_generation<${request.dispatchGeneration}
+        AND capability=${JSON.stringify(capability)}::jsonb
+        AND (status='searching' OR (status='deferred' AND reason='deadline_reached'))`.execute(
+      tx,
+    );
   }
 
   /** Applies cached observations under the case lock; public document publication already happened at completion. */
