@@ -9,6 +9,7 @@ import {
 } from "@temporalio/client";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { Worker } from "@temporalio/worker";
+import { DiscoveryOutboxRelay } from "../src/dispatch/outbox-relay.js";
 
 const enabled = process.env.TEMPORAL_INTEGRATION === "1";
 const namespace = `scoutalert-test-${randomUUID()}`;
@@ -57,6 +58,137 @@ describe.skipIf(!enabled)(
       await webRunning;
       await env?.teardown();
     });
+
+    it("admits a timed-out search after reconnection and collapses repeated admissions of the recovery", async () => {
+      const runId = randomUUID();
+      const request = {
+        ownerId: randomUUID(),
+        scoutId: randomUUID(),
+        version: 1,
+        runId,
+      };
+      // No workflow worker is polling yet. Accelerate the production admission deadline for this test.
+      const missed = await env.client.workflow.start("scoutWorkflow", {
+        taskQueue: "scout-workflows-v1",
+        workflowId: `scout-run-${runId}`,
+        args: [request],
+        workflowExecutionTimeout: "1 second",
+      });
+      await expect(missed.result()).rejects.toThrow();
+      expect((await missed.describe()).status.name).toBe("TIMED_OUT");
+
+      const resumed = { ...request, dispatchGeneration: 1 };
+      const relay = new DiscoveryOutboxRelay(
+        {
+          claim: async () => [
+            { id: runId, lease: randomUUID(), request: resumed },
+          ],
+          acknowledge: async () => undefined,
+        },
+        env.client,
+      );
+      await relay.dispatch();
+      await relay.dispatch();
+      const received: unknown[] = [];
+      const workflows = await Worker.create({
+        connection: env.nativeConnection,
+        namespace,
+        workflowsPath,
+        taskQueue: "scout-workflows-v1",
+      });
+      const matching = await Worker.create({
+        connection: env.nativeConnection,
+        namespace,
+        taskQueue: "scout-matching-v1",
+        activities: {
+          scout: async (input) => {
+            received.push(input);
+            return "done";
+          },
+        },
+      });
+      const result = env.client.workflow
+        .getHandle(`scout-run-${runId}-resume-1`)
+        .result();
+      await Promise.all([
+        workflows.runUntil(result),
+        matching.runUntil(result),
+      ]);
+      expect(received).toEqual([resumed]);
+    }, 30_000);
+
+    it("picks up a scheduled tick queued while offline and checks email even while discovery is waiting", async () => {
+      const id = `catch-up-${randomUUID()}`;
+      const schedule = await env.client.schedule.create({
+        scheduleId: id,
+        spec: { intervals: [{ every: "1 day" }] },
+        action: {
+          type: "startWorkflow",
+          workflowType: "maintenanceWorkflow",
+          taskQueue: id,
+          workflowExecutionTimeout: "1 minute",
+        },
+        policies: { overlap: "SKIP" },
+      });
+      try {
+        await schedule.trigger("SKIP");
+        await expect
+          .poll(
+            async () => (await schedule.describe()).info.recentActions.length,
+          )
+          .toBe(1);
+        const action = (await schedule.describe()).info.recentActions[0]!.action
+          .workflow;
+        const handle = env.client.workflow.getHandle(
+          action.workflowId,
+          action.firstExecutionRunId,
+        );
+        const delivered = Promise.withResolvers<void>();
+        let checks = 0;
+        const workflow = await Worker.create({
+          connection: env.nativeConnection,
+          namespace,
+          workflowsPath,
+          taskQueue: id,
+        });
+        const matching = await Worker.create({
+          connection: env.nativeConnection,
+          namespace,
+          taskQueue: "scout-matching-v1",
+          activities: {
+            reconcile: async () => {
+              await delivered.promise;
+              return 0;
+            },
+          },
+        });
+        const delivery = await Worker.create({
+          connection: env.nativeConnection,
+          namespace,
+          taskQueue: "scout-delivery-v1",
+          activities: {
+            deliverDigests: async () => {
+              checks++;
+              delivered.resolve();
+              return 0;
+            },
+          },
+        });
+        const result = handle.result();
+        await Promise.all([
+          workflow.runUntil(result),
+          matching.runUntil(result),
+          delivery.runUntil(result),
+        ]);
+        expect(checks).toBe(1);
+        await Worker.runReplayHistory(
+          { workflowsPath },
+          await handle.fetchHistory(),
+        );
+      } finally {
+        await schedule.delete();
+      }
+    }, 30_000);
 
     it("recovers an admitted run after the workflow worker stops, retries activity failure, and replays saved history", async () => {
       const workflowId = `recovery-${randomUUID()}`;

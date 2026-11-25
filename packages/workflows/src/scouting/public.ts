@@ -130,9 +130,23 @@ export async function sourceWorkflow(board: string): Promise<void> {
   await source.refreshSource(board);
 }
 
-/** Native schedules create finite maintenance histories rather than an indefinitely growing timer loop. */
+/** Each tick evaluates current obligations; a stalled search check cannot hold an already eligible digest past midnight. */
 export async function maintenanceWorkflow(): Promise<void> {
-  await discovery.reconcile(String(Math.floor(Date.now() / 60_000)));
+  const epoch = String(Math.floor(Date.now() / 60_000));
+  if (patched("independent-discovery-and-digest-checks-v1")) {
+    const results = await Promise.allSettled([
+      discovery.reconcile(epoch),
+      notifications.deliverDigests(),
+    ]);
+    for (const result of results) {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+    }
+    return;
+  }
+
+  await discovery.reconcile(epoch);
   await notifications.deliverDigests();
 }
 
