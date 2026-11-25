@@ -2,7 +2,10 @@ import {
   Client,
   WorkflowExecutionAlreadyStartedError,
 } from "@temporalio/client";
-import { DiscoveryIntentRepository } from "@repo/core/scouting";
+import {
+  discoveryAdmissionMinutes,
+  DiscoveryIntentRepository,
+} from "@repo/core/scouting";
 
 /** Bridges committed business intents to workflow admission, preserving identity after lost acknowledgements. */
 export class DiscoveryOutboxRelay {
@@ -15,14 +18,18 @@ export class DiscoveryOutboxRelay {
   /** Admits one leased batch; duplicate completed/running workflows are safe to acknowledge without restarting. */
   async dispatch(): Promise<void> {
     for (const intent of await this.intents.claim()) {
+      const generation = intent.request.dispatchGeneration;
+      const workflowId = generation
+        ? `scout-run-${intent.id}-resume-${generation}`
+        : `scout-run-${intent.id}`;
       try {
         await this.temporal.connection.withDeadline(Date.now() + 10_000, () =>
           this.temporal.workflow.start("scoutWorkflow", {
             taskQueue: "scout-workflows-v1",
-            workflowId: `scout-run-${intent.id}`,
+            workflowId,
             args: [intent.request],
             workflowIdReusePolicy: "REJECT_DUPLICATE",
-            workflowExecutionTimeout: "20 minutes",
+            workflowExecutionTimeout: discoveryAdmissionMinutes * 60_000,
           }),
         );
       } catch (error) {

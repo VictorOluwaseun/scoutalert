@@ -260,8 +260,14 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
         )?.version,
       ).toBe(2);
       const request = await fixture();
-      await matching.execute(request);
-      await sql`UPDATE scouts SET discovery_requested_at=now()-interval '11 minutes' WHERE id=${request.scoutId}::uuid`.execute(
+      const admission = await db
+        .updateTable("outbox_events")
+        .set({ published_at: sql<Date>`now()-interval '61 minutes'` })
+        .where("aggregate_id", "=", request.scoutId)
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await matching.execute({ ...request, runId: admission.id });
+      await sql`UPDATE scouts SET discovery_requested_at=now()-interval '61 minutes' WHERE id=${request.scoutId}::uuid`.execute(
         db,
       );
       await records.reconcile(randomUUID(), new Date());

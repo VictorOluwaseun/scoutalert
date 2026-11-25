@@ -10,7 +10,12 @@ export interface ScoutRunRequest {
   ownerId: string;
   version: number;
   runId: string;
+  /** Present on recovery. A newer admission fences a timed-out execution while retaining the same run and budget identities. */
+  dispatchGeneration?: number;
 }
+
+/** Upper bound for one workflow admission, including time waiting for the discovery worker. */
+export const discoveryAdmissionMinutes = 20;
 
 /** A validated public source batch; only complete snapshots may expire absent postings. */
 export interface SourceSnapshot {

@@ -8,6 +8,7 @@ export type {
   OpportunityView,
   RunContext,
 } from "./domain/discovery.js";
+export { discoveryAdmissionMinutes } from "./domain/discovery.js";
 export { roleTerms, assessPosting } from "./domain/assess-posting.js";
 export {
   SourceRepository,

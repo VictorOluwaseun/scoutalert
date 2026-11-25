@@ -503,7 +503,7 @@ describe.skipIf(!enabled)(
     it.each([60, 120])(
       "paces automatic rediscovery at %i minutes while keeping explicit activation immediate",
       async (minutes) => {
-        const { scouts } = await fixture();
+        const { ownerId, scouts } = await fixture();
         const scout = scouts[0]!;
         const paced = new PostgresScoutingRepository(db, minutes);
         const initial = await db
@@ -512,6 +512,17 @@ describe.skipIf(!enabled)(
           .where("aggregate_id", "=", scout.id)
           .execute();
         expect(initial).toHaveLength(1);
+        // A normal refresh follows the completed initial search.
+        const context = await records.begin({
+          ownerId,
+          scoutId: scout.id,
+          version: 1,
+          runId: initial[0]!.id,
+        });
+        await records.complete(context!, []);
+        await sql`UPDATE outbox_events SET published_at=now()-make_interval(mins=>${minutes + 1}) WHERE id=${initial[0]!.id}::uuid`.execute(
+          db,
+        );
         await sql`UPDATE scouts SET discovery_requested_at=now()-make_interval(mins=>${minutes - 1}) WHERE id=${scout.id}::uuid`.execute(
           db,
         );
@@ -544,6 +555,10 @@ describe.skipIf(!enabled)(
 
     it("reconciles orphaned runs and writes replay-safe refresh intents", async () => {
       const { ownerId, scouts } = await fixture();
+      // The abandoned run below has no outbox admission; the previous request is from an earlier day.
+      await sql`UPDATE outbox_events SET published_at=now()-interval '2 days' WHERE aggregate_id=${scouts[0]!.id}::uuid`.execute(
+        db,
+      );
       const request = {
         ownerId,
         scoutId: scouts[0]!.id,

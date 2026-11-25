@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import {
   ScoutingRepository,
+  discoveryAdmissionMinutes,
   roleTerms,
   type Assessment,
   type Posting,
@@ -10,6 +11,7 @@ import {
 } from "@repo/core/scouting";
 import type { SearchDraft } from "@repo/core/onboarding";
 import type { ScoutAlertDatabase } from "../../database/types/database.js";
+import { currentDiscoveryAdmission } from "./current-discovery-admission.js";
 
 /** Owns discovery state transitions and checks current versions again at publication. */
 export class PostgresScoutingRepository extends ScoutingRepository {
@@ -38,18 +40,32 @@ export class PostgresScoutingRepository extends ScoutingRepository {
       }
 
       const existing = await sql<{
-        status: string;
+        status: string | null;
+        dispatch_generation: number | null;
+        current: boolean;
         superseded: boolean;
-      }>`SELECT status,EXISTS(SELECT 1 FROM discovery_runs newer WHERE newer.scout_id=r.scout_id AND newer.started_at>r.started_at) AS superseded FROM discovery_runs r WHERE id=${request.runId}::uuid`.execute(
-        tx,
-      );
-      const run = existing.rows[0];
+      }>`SELECT r.status,r.dispatch_generation,admission.current,
+        EXISTS(SELECT 1 FROM discovery_runs newer WHERE newer.scout_id=r.scout_id AND newer.started_at>r.started_at) AS superseded
+        FROM (SELECT ${currentDiscoveryAdmission(request)} AS current) admission
+        LEFT JOIN discovery_runs r ON r.id=${request.runId}::uuid`.execute(tx);
+      const run = existing.rows[0]!;
+      const generation = request.dispatchGeneration ?? 0;
+      const resumesFailure =
+        (run.status === "failed" || run.status === "coverage_unavailable") &&
+        generation > (run.dispatch_generation ?? 0);
 
-      if (run && (run.status !== "searching" || run.superseded)) {
+      if (
+        !run.current ||
+        run.superseded ||
+        (run.status && run.status !== "searching" && !resumesFailure)
+      ) {
         return null;
       }
 
-      await sql`INSERT INTO discovery_runs (id,scout_id,owner_id,scout_version,status) VALUES (${request.runId}::uuid,${request.scoutId}::uuid,${request.ownerId}::uuid,${request.version},'searching') ON CONFLICT (id) DO NOTHING`.execute(
+      await sql`INSERT INTO discovery_runs (id,scout_id,owner_id,scout_version,status,dispatch_generation)
+        VALUES (${request.runId}::uuid,${request.scoutId}::uuid,${request.ownerId}::uuid,${request.version},'searching',${generation})
+        ON CONFLICT (id) DO UPDATE SET status='searching',dispatch_generation=excluded.dispatch_generation,resumed_at=now(),finished_at=NULL
+        WHERE discovery_runs.dispatch_generation<excluded.dispatch_generation`.execute(
         tx,
       );
       await sql`UPDATE scouts SET discovery_status='searching' WHERE id=${request.scoutId}::uuid`.execute(
@@ -135,7 +151,9 @@ export class PostgresScoutingRepository extends ScoutingRepository {
       }
 
       const run =
-        await sql`SELECT id FROM discovery_runs r WHERE id=${request.runId}::uuid AND scout_id=${request.scoutId}::uuid AND owner_id=${request.ownerId}::uuid AND scout_version=${request.version} AND status='searching' AND NOT EXISTS(SELECT 1 FROM discovery_runs newer WHERE newer.scout_id=r.scout_id AND newer.started_at>r.started_at)`.execute(
+        await sql`SELECT id FROM discovery_runs r WHERE id=${request.runId}::uuid AND scout_id=${request.scoutId}::uuid AND owner_id=${request.ownerId}::uuid AND scout_version=${request.version} AND status='searching'
+          AND r.dispatch_generation=${request.dispatchGeneration ?? 0} AND ${currentDiscoveryAdmission(request)}
+          AND NOT EXISTS(SELECT 1 FROM discovery_runs newer WHERE newer.scout_id=r.scout_id AND newer.started_at>r.started_at)`.execute(
           tx,
         );
 
@@ -183,7 +201,9 @@ export class PostgresScoutingRepository extends ScoutingRepository {
         tx,
       );
       const result =
-        await sql`UPDATE discovery_runs r SET status='failed',finished_at=now() WHERE id=${request.runId}::uuid AND scout_id=${request.scoutId}::uuid AND owner_id=${request.ownerId}::uuid AND scout_version=${request.version} AND status='searching' AND NOT EXISTS(SELECT 1 FROM discovery_runs newer WHERE newer.scout_id=r.scout_id AND newer.started_at>r.started_at) RETURNING id`.execute(
+        await sql`UPDATE discovery_runs r SET status='failed',finished_at=now() WHERE id=${request.runId}::uuid AND scout_id=${request.scoutId}::uuid AND owner_id=${request.ownerId}::uuid AND scout_version=${request.version} AND status='searching'
+          AND r.dispatch_generation=${request.dispatchGeneration ?? 0} AND ${currentDiscoveryAdmission(request)}
+          AND NOT EXISTS(SELECT 1 FROM discovery_runs newer WHERE newer.scout_id=r.scout_id AND newer.started_at>r.started_at) RETURNING id`.execute(
           tx,
         );
 
@@ -197,48 +217,100 @@ export class PostgresScoutingRepository extends ScoutingRepository {
     });
   }
 
-  /** Favors the least recently requested scouts while letting recent native/monitor batches finish review before a full search can supersede them. */
+  /** Resumes unfinished admissions on the scout's local day and coalesces missed refresh intervals into one current search. */
   async reconcile(epoch: string, now: Date): Promise<number> {
+    const deadline = new Date(
+      now.getTime() - discoveryAdmissionMinutes * 60_000,
+    );
     return this.db.transaction().execute(async (tx) => {
-      // Lock scout rows before closing orphaned runs, using the same order as normal run completion.
-      const expired = await sql<{
-        id: string;
-      }>`SELECT s.id FROM scouts s WHERE EXISTS(SELECT 1 FROM discovery_runs r WHERE r.scout_id=s.id AND r.status='searching' AND r.started_at<${now}::timestamptz-interval '20 minutes') ORDER BY s.id FOR UPDATE SKIP LOCKED LIMIT 500`.execute(
-        tx,
-      );
-      const expiredIds = expired.rows.map((row) => row.id);
-      await sql`UPDATE discovery_runs SET status='failed',finished_at=${now} WHERE scout_id=ANY(${expiredIds}::uuid[]) AND status='searching' AND started_at<${now}::timestamptz-interval '20 minutes'`.execute(
-        tx,
-      );
-      await sql`UPDATE scouts s SET discovery_status='failed' WHERE id=ANY(${expiredIds}::uuid[]) AND discovery_status='searching' AND EXISTS(SELECT 1 FROM discovery_runs r WHERE r.scout_id=s.id AND r.scout_version=s.version AND r.status='failed' AND NOT EXISTS(SELECT 1 FROM discovery_runs newer WHERE newer.scout_id=r.scout_id AND newer.started_at>r.started_at))`.execute(
-        tx,
-      );
+      await this.closeExpiredRuns(tx, now, deadline);
       const scouts = await sql<{
         id: string;
         owner_id: string;
         version: number;
-      }>`SELECT id,owner_id,version FROM scouts WHERE status='active' AND NOT EXISTS(SELECT 1 FROM web_discovery_cases c WHERE c.scout_id=scouts.id AND c.plan->>'origin' IN ('source_monitor','native_social') AND c.started_at>${now}::timestamptz-interval '5 minutes') AND NOT EXISTS(SELECT 1 FROM discovery_runs running WHERE running.scout_id=scouts.id AND running.scout_version=scouts.version AND running.status='searching') AND discovery_requested_at<${now}::timestamptz-make_interval(mins=>${this.refreshMinutes}) ORDER BY discovery_requested_at,id FOR UPDATE SKIP LOCKED LIMIT ${this.dispatchBatch}`.execute(
+        resume_id: string | null;
+      }>`SELECT s.id,s.owner_id,s.version,CASE WHEN recovery.due THEN e.id END AS resume_id
+        FROM scouts s JOIN notification_preferences n ON n.scout_id=s.id
+        LEFT JOIN LATERAL (
+          SELECT id,published_at FROM outbox_events
+          WHERE aggregate_id=s.id AND aggregate_version=s.version
+            AND deduplication_key NOT LIKE 'source-monitor:%' AND deduplication_key NOT LIKE 'native-x:%'
+          ORDER BY created_at DESC,id DESC LIMIT 1
+        ) e ON true
+        LEFT JOIN discovery_runs r ON r.id=e.id
+        CROSS JOIN LATERAL (SELECT e.published_at<=${deadline}
+          AND scout_discovery_local_date(e.published_at,n.preferences->>'timezone') =
+              scout_discovery_local_date(${now}::timestamptz,n.preferences->>'timezone')
+          AND (r.id IS NULL OR r.status IN ('failed','coverage_unavailable'))
+          AND NOT EXISTS(SELECT 1 FROM discovery_runs newer WHERE newer.scout_id=s.id AND newer.started_at>r.started_at)
+          AS due) recovery
+        WHERE s.status='active' AND (e.id IS NULL OR e.published_at IS NOT NULL)
+          AND (recovery.due OR (
+            greatest(s.discovery_requested_at,e.published_at)<=${now}::timestamptz-make_interval(mins=>${this.refreshMinutes})
+            AND NOT EXISTS(SELECT 1 FROM web_discovery_cases c WHERE c.scout_id=s.id AND c.plan->>'origin' IN ('source_monitor','native_social') AND c.started_at>${now}::timestamptz-interval '5 minutes')
+          ))
+          AND NOT EXISTS(SELECT 1 FROM discovery_runs running WHERE running.scout_id=s.id AND running.scout_version=s.version AND running.status='searching')
+        ORDER BY s.discovery_requested_at,s.id FOR UPDATE OF s SKIP LOCKED LIMIT ${this.dispatchBatch}`.execute(
         tx,
       );
-      const intents = scouts.rows.map((scout) => ({
-        id: randomUUID(),
-        ownerId: scout.owner_id,
-        scoutId: scout.id,
-        version: scout.version,
-        key: `scout.refresh:${scout.id}:${scout.version}:${epoch}`,
-      }));
-      await sql`INSERT INTO outbox_events (id,owner_id,aggregate_id,aggregate_version,event_type,deduplication_key,payload,created_at)
-        SELECT i.id::uuid,i."ownerId"::uuid,i."scoutId"::uuid,i.version,'scout.refresh_requested',i.key,jsonb_build_object('scoutId',i."scoutId",'ownerId',i."ownerId",'version',i.version),${now}
-        FROM jsonb_to_recordset(${JSON.stringify(intents)}::jsonb) AS i(id text,"ownerId" text,"scoutId" text,version integer,key text)
-        ON CONFLICT (deduplication_key) DO NOTHING`.execute(tx);
-
-      if (scouts.rows.length) {
-        await sql`UPDATE scouts SET discovery_requested_at=${now} WHERE id=ANY(${scouts.rows.map((scout) => scout.id)}::uuid[])`.execute(
-          tx,
-        );
+      if (!scouts.rows.length) {
+        return 0;
       }
 
+      const resumable = scouts.rows.flatMap((scout) =>
+        scout.resume_id ? [scout.resume_id] : [],
+      );
+      if (resumable.length) {
+        await sql`UPDATE outbox_events SET published_at=NULL,lease_until=NULL,lease_token=NULL,dispatch_generation=dispatch_generation+1
+          WHERE id=ANY(${resumable}::uuid[])`.execute(tx);
+      }
+
+      const intents = scouts.rows
+        .filter((scout) => !scout.resume_id)
+        .map((scout) => ({
+          id: randomUUID(),
+          ownerId: scout.owner_id,
+          scoutId: scout.id,
+          version: scout.version,
+          key: `scout.refresh:${scout.id}:${scout.version}:${epoch}`,
+        }));
+      if (intents.length) {
+        await sql`INSERT INTO outbox_events (id,owner_id,aggregate_id,aggregate_version,event_type,deduplication_key,payload,created_at)
+          SELECT i.id::uuid,i."ownerId"::uuid,i."scoutId"::uuid,i.version,'scout.refresh_requested',i.key,jsonb_build_object('scoutId',i."scoutId",'ownerId',i."ownerId",'version',i.version),${now}
+          FROM jsonb_to_recordset(${JSON.stringify(intents)}::jsonb) AS i(id text,"ownerId" text,"scoutId" text,version integer,key text)
+          ON CONFLICT (deduplication_key) DO NOTHING`.execute(tx);
+      }
+
+      await sql`UPDATE scouts SET discovery_requested_at=${now} WHERE id=ANY(${scouts.rows.map((scout) => scout.id)}::uuid[])`.execute(
+        tx,
+      );
       return scouts.rows.length;
     });
+  }
+
+  /** Closes overdue matching attempts under the same scout-row locks as completion before evaluating recovery. */
+  private async closeExpiredRuns(
+    tx: Transaction<ScoutAlertDatabase>,
+    now: Date,
+    deadline: Date,
+  ): Promise<void> {
+    const expired = await sql<{ id: string }>`
+      SELECT s.id FROM scouts s WHERE EXISTS(SELECT 1 FROM discovery_runs r WHERE r.scout_id=s.id
+        AND r.status='searching' AND coalesce(r.resumed_at,r.started_at)<=${deadline})
+      ORDER BY s.id FOR UPDATE SKIP LOCKED LIMIT 500`.execute(tx);
+    const ids = expired.rows.map((row) => row.id);
+    if (!ids.length) {
+      return;
+    }
+
+    await sql`UPDATE discovery_runs SET status='failed',finished_at=${now} WHERE scout_id=ANY(${ids}::uuid[])
+      AND status='searching' AND coalesce(resumed_at,started_at)<=${deadline}`.execute(
+      tx,
+    );
+    await sql`UPDATE scouts s SET discovery_status='failed' WHERE id=ANY(${ids}::uuid[]) AND discovery_status='searching'
+      AND EXISTS(SELECT 1 FROM discovery_runs r WHERE r.scout_id=s.id AND r.scout_version=s.version AND r.status='failed'
+        AND NOT EXISTS(SELECT 1 FROM discovery_runs newer WHERE newer.scout_id=r.scout_id AND newer.started_at>r.started_at))`.execute(
+      tx,
+    );
   }
 }

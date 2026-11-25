@@ -4,6 +4,8 @@ export interface ScoutRunInput {
   ownerId: string;
   version: number;
   runId: string;
+  /** Older workflow histories omit the initial generation. */
+  dispatchGeneration?: number;
 }
 
 /** Workflow/activity boundary carries IDs and small outcomes, never source snapshots or personal briefs. */

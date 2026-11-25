@@ -24,9 +24,18 @@ import {
   PostgresModelTokenBudgetRepository,
   PostgresScoutingRepository,
   PostgresDiscoveryIntentRepository,
+  PostgresSourceRepository,
   modelTokenBudgetPolicies,
 } from "@repo/adapters/scouting";
-import { search } from "./fixtures/intelligence.js";
+import { ScoutOpportunities } from "@repo/core/scouting";
+import { DeliverOpportunityDigests } from "@repo/core/notifications";
+import {
+  createSmtpClient,
+  PostgresOpportunityDeliveryRepository,
+  ScoutEmailTemplates,
+  SmtpEmailProvider,
+} from "@repo/adapters/notifications";
+import { posting, search } from "./fixtures/intelligence.js";
 
 const alerts: ScoutAlerts = {
   frequency: "dashboard",
@@ -209,6 +218,10 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
       await sql`UPDATE scouts SET discovery_requested_at=now()-interval '25 hours'`.execute(
         db,
       );
+      // These initial searches were already served on the previous day.
+      await sql`UPDATE outbox_events SET published_at=now()-interval '25 hours'`.execute(
+        db,
+      );
       expect(
         await new PostgresScoutingRepository(db, 1440, 2).reconcile(
           "beta-test",
@@ -217,36 +230,298 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
       ).toBe(2);
     });
 
-    it("spaces initial workflows across concurrent relays and restarts without delaying lost acknowledgements", async () => {
-      for (let index = 0; index < 3; index++) {
-        await activation().execute(await owner(), "beta-test", input());
-      }
-      const relay = () =>
-        new PostgresDiscoveryIntentRepository(db, {
-          refreshMinutes: 1440,
-          dispatchIntervalMinutes: 25,
+    it.each([1, 3])(
+      "queues one current search after the worker misses %i daily refreshes before dispatch",
+      async (days) => {
+        const scout = await activation().execute(await owner(), "home-worker", {
+          ...input(),
+          alerts: {
+            ...alerts,
+            timezone: "Africa/Lagos",
+            deliveryTime: "08:00",
+          },
         });
-      const batches = await Promise.all([
-        relay().claim(),
-        relay().claim(),
-        relay().claim(),
+        const records = new PostgresScoutingRepository(db, 1440, 2);
+        const intents = new PostgresDiscoveryIntentRepository(db);
+        const [original] = await intents.claim();
+        await intents.acknowledge(original!.id, original!.lease);
+        const context = await records.begin(original!.request);
+        await records.complete(context!, []);
+
+        const firstDue = Date.parse("2026-11-25T07:00:00Z"); // 08:00 in Lagos.
+        const previous = new Date(firstDue - 86_400_000);
+        const returned = new Date(
+          firstDue + (days - 1) * 86_400_000 + 2 * 3_600_000,
+        );
+        await sql`UPDATE outbox_events SET created_at=${previous},published_at=${previous} WHERE id=${original!.id}::uuid`.execute(
+          db,
+        );
+        await sql`UPDATE scouts SET discovery_requested_at=${previous} WHERE id=${scout.id}::uuid`.execute(
+          db,
+        );
+        expect(
+          await records.reconcile("before-due", new Date(firstDue - 1)),
+        ).toBe(0);
+
+        const sweeps = await Promise.all([
+          records.reconcile("resume-a", returned),
+          records.reconcile("resume-b", returned),
+        ]);
+        expect(sweeps.reduce((sum, count) => sum + count, 0)).toBe(1);
+        expect(await records.reconcile("check-again", returned)).toBe(0);
+        const pending = await intents.claim();
+        expect(pending).toHaveLength(1);
+        expect(pending[0]!.id).not.toBe(original!.id);
+        expect(pending[0]!.request.dispatchGeneration).toBeUndefined();
+      },
+    );
+
+    it("recovers an 08:00 Lagos search at 10:00 and delivers one digest across repeat checks", async () => {
+      const ownerId = await owner();
+      const scout = await activation().execute(ownerId, "home-worker", {
+        ...input(),
+        alerts: {
+          ...alerts,
+          timezone: "Africa/Lagos",
+          deliveryTime: "08:00",
+          frequency: "daily",
+          consent: true,
+        },
+      });
+      const due = new Date("2026-11-25T07:00:00Z");
+      const returned = new Date("2026-11-25T09:00:00Z");
+      const records = new PostgresScoutingRepository(db, 1440, 2);
+      const intents = new PostgresDiscoveryIntentRepository(db, {
+        refreshMinutes: 1440,
+        dispatchIntervalMinutes: 25,
+      });
+      const [first] = await intents.claim();
+      await intents.acknowledge(first!.id, first!.lease);
+      await sql`UPDATE outbox_events SET created_at=${due},published_at=${due} WHERE id=${first!.id}::uuid`.execute(
+        db,
+      );
+      await sql`UPDATE scouts SET discovery_requested_at=${due} WHERE id=${scout.id}::uuid`.execute(
+        db,
+      );
+
+      const web = new PostgresWebDiscoveryRepository(db, 1440);
+      expect(await web.admitSearch(first!.request)).toBe(true);
+      const interrupted = await records.begin(first!.request);
+      expect(interrupted).not.toBeNull();
+      await sql`UPDATE discovery_runs SET started_at=${due} WHERE id=${first!.id}::uuid`.execute(
+        db,
+      );
+      const sweeps = await Promise.all([
+        records.reconcile("return-1", returned),
+        records.reconcile("return-2", returned),
       ]);
-      const claimed = batches.flat();
-      expect(claimed).toHaveLength(1);
-      expect(await relay().claim()).toHaveLength(0);
-      await sql`UPDATE outbox_events SET lease_until=now()-interval '1 second' WHERE id=${claimed[0]!.id}::uuid`.execute(
-        db,
+      expect(sweeps.reduce((sum, count) => sum + count, 0)).toBe(1);
+      const [resumed] = await intents.claim();
+      expect(resumed?.request).toEqual({
+        ...first!.request,
+        dispatchGeneration: 1,
+      });
+      await intents.acknowledge(resumed!.id, resumed!.lease);
+      const matching = new ScoutOpportunities(records);
+      expect(await records.begin(first!.request)).toBeNull();
+      expect(await web.admitSearch(resumed!.request)).toBe(true);
+      expect(
+        await db.selectFrom("discovery_runs").select("id").execute(),
+      ).toHaveLength(1);
+
+      const sources = new PostgresSourceRepository(db);
+      const now = new Date();
+      const lease = await sources.claim(posting.source, now);
+      await sources.publish(
+        {
+          source: posting.source,
+          scope: "complete",
+          checkedAt: now.toISOString(),
+          postings: [posting],
+        },
+        lease!,
       );
-      const retried = await relay().claim();
-      expect(retried.map((intent) => intent.id)).toEqual([claimed[0]!.id]);
-      await relay().acknowledge(retried[0]!.id, retried[0]!.lease);
-      await sql`UPDATE beta_discovery_dispatch SET next_at=now()-interval '1 second'`.execute(
-        db,
-      );
-      const next = await relay().claim();
-      expect(next).toHaveLength(1);
-      expect(next[0]!.id).not.toBe(claimed[0]!.id);
+      expect(await records.begin(resumed!.request)).not.toBeNull();
+      await records.complete(interrupted!, []);
+      await records.fail(first!.request);
+      expect(await matching.execute(resumed!.request)).toBe("done");
+      expect(
+        await db
+          .selectFrom("discovery_runs")
+          .select(["status", "match_count", "dispatch_generation"])
+          .executeTakeFirst(),
+      ).toEqual({
+        status: "completed",
+        match_count: 1,
+        dispatch_generation: 1,
+      });
+
+      const smtp = createSmtpClient({
+        host: "127.0.0.1",
+        port: 1025,
+        secure: false,
+      });
+      try {
+        const delivery = new DeliverOpportunityDigests(
+          new PostgresOpportunityDeliveryRepository(db, () => returned),
+          new SmtpEmailProvider(smtp, {
+            address: "no-reply@scoutalert.test",
+            name: "ScoutAlert",
+          }),
+          new ScoutEmailTemplates("http://localhost:3030"),
+          () => returned,
+        );
+        expect(await delivery.execute(returned)).toBe(1);
+        expect(await records.reconcile("another-return", returned)).toBe(0);
+        expect(await delivery.execute(returned)).toBe(0);
+        const sent = await db
+          .selectFrom("opportunity_deliveries")
+          .select(["id", "status", "window_key"])
+          .execute();
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toMatchObject({
+          status: "accepted",
+          window_key: "digest:Africa/Lagos:2026-11-25:08:00",
+        });
+        const inbox = new URL("http://127.0.0.1:8025/api/v1/search");
+        inbox.searchParams.set(
+          "query",
+          `message-id:${sent[0]!.id}@scoutalert.test`,
+        );
+        const mail = (await fetch(inbox).then((response) =>
+          response.json(),
+        )) as { messages: unknown[] };
+        expect(mail.messages).toHaveLength(1);
+      } finally {
+        smtp.close();
+      }
     });
+
+    it("keeps an unpublished search through downtime and skips past-day admissions, completed searches and paused scouts", async () => {
+      const scout = await activation().execute(await owner(), "home-worker", {
+        ...input(),
+        alerts: { ...alerts, timezone: "Africa/Lagos" },
+      });
+      const records = new PostgresScoutingRepository(db, 1440, 2);
+      const returned = new Date("2026-11-25T23:05:00Z"); // 00:05 the next day in Lagos.
+      const earlier = new Date("2026-11-25T20:00:00Z");
+      await sql`UPDATE scouts SET discovery_requested_at=${earlier}::timestamptz-interval '2 days'`.execute(
+        db,
+      );
+      expect(await records.reconcile("still-queued", returned)).toBe(0);
+      const intents = new PostgresDiscoveryIntentRepository(db);
+      const [event] = await intents.claim();
+      expect(event!.request.dispatchGeneration).toBeUndefined();
+      await intents.acknowledge(event!.id, event!.lease);
+      await sql`UPDATE outbox_events SET published_at=${earlier}`.execute(db);
+      expect(await records.reconcile("past-day", returned)).toBe(0);
+      const sameDay = new Date("2026-11-25T22:45:00Z"); // 23:45 in Lagos.
+      await sql`UPDATE scouts SET status='paused' WHERE id=${scout.id}::uuid`.execute(
+        db,
+      );
+      expect(await records.reconcile("paused", sameDay)).toBe(0);
+      await sql`UPDATE scouts SET status='active' WHERE id=${scout.id}::uuid`.execute(
+        db,
+      );
+      const context = await records.begin(event!.request);
+      await records.complete(context!, []);
+      expect(await records.reconcile("completed-empty", sameDay)).toBe(0);
+      expect(await intents.claim()).toEqual([]);
+    });
+
+    it.each([
+      ["+0130", "2026-11-25T20:00:00Z", "2026-11-25T22:45:00Z", 0],
+      ["-02:00", "2026-11-25T23:30:00Z", "2026-11-26T00:30:00Z", 1],
+      ["legacy-unknown", "2026-11-25T20:00:00Z", "2026-11-25T22:00:00Z", 1],
+    ] as const)(
+      "resolves the catch-up day for %s without stopping other scouts",
+      async (timezone, startedAt, returnedAt, expected) => {
+        const scout = await activation().execute(await owner(), "home-worker", {
+          ...input(),
+          alerts: { ...alerts, timezone },
+        });
+        const started = new Date(startedAt);
+        await sql`UPDATE outbox_events SET published_at=${started} WHERE aggregate_id=${scout.id}::uuid`.execute(
+          db,
+        );
+        await sql`UPDATE scouts SET discovery_requested_at=${started} WHERE id=${scout.id}::uuid`.execute(
+          db,
+        );
+        const records = new PostgresScoutingRepository(db, 1440, 2);
+        expect(await records.reconcile("reconnect", new Date(returnedAt))).toBe(
+          expected,
+        );
+      },
+    );
+
+    it("recovers a search that never reached matching, even after a second same-day disconnection", async () => {
+      await activation().execute(await owner(), "home-worker", input());
+      const records = new PostgresScoutingRepository(db, 1440, 2);
+      const intents = new PostgresDiscoveryIntentRepository(db);
+      const [original] = await intents.claim();
+      await intents.acknowledge(original!.id, original!.lease);
+      const day = "2026-11-25";
+      await sql`UPDATE outbox_events SET published_at=${new Date(day + "T08:00:00Z")}`.execute(
+        db,
+      );
+      expect(
+        await records.reconcile("at-09", new Date(day + "T09:00:00Z")),
+      ).toBe(1);
+      const [firstReturn] = await intents.claim();
+      expect(firstReturn!.request).toEqual({
+        ...original!.request,
+        dispatchGeneration: 1,
+      });
+      await intents.acknowledge(firstReturn!.id, firstReturn!.lease);
+      await sql`UPDATE outbox_events SET published_at=${new Date(day + "T09:00:00Z")}`.execute(
+        db,
+      );
+      expect(
+        await records.reconcile("at-23", new Date(day + "T23:00:00Z")),
+      ).toBe(1);
+      const [secondReturn] = await intents.claim();
+      expect(secondReturn!.request).toEqual({
+        ...original!.request,
+        dispatchGeneration: 2,
+      });
+      expect(await records.begin(firstReturn!.request)).toBeNull();
+      expect(await records.begin(secondReturn!.request)).not.toBeNull();
+    });
+
+    it.each([0, 4100])(
+      "spaces concurrent dispatch after %i previous attempts and preserves the current slot on a lost acknowledgement",
+      async (attempts) => {
+        for (let index = 0; index < 3; index++) {
+          await activation().execute(await owner(), "beta-test", input());
+        }
+        await sql`UPDATE outbox_events SET attempts=${attempts}`.execute(db);
+        const relay = () =>
+          new PostgresDiscoveryIntentRepository(db, {
+            refreshMinutes: 1440,
+            dispatchIntervalMinutes: 25,
+          });
+        const batches = await Promise.all([
+          relay().claim(),
+          relay().claim(),
+          relay().claim(),
+        ]);
+        const claimed = batches.flat();
+        expect(claimed).toHaveLength(1);
+        expect(await relay().claim()).toHaveLength(0);
+        await sql`UPDATE outbox_events SET lease_until=now()-interval '1 second' WHERE id=${claimed[0]!.id}::uuid`.execute(
+          db,
+        );
+        const retried = await relay().claim();
+        expect(retried.map((intent) => intent.id)).toEqual([claimed[0]!.id]);
+        await relay().acknowledge(retried[0]!.id, retried[0]!.lease);
+        await sql`UPDATE beta_discovery_dispatch SET next_at=now()-interval '1 second'`.execute(
+          db,
+        );
+        const next = await relay().claim();
+        expect(next).toHaveLength(1);
+        expect(next[0]!.id).not.toBe(claimed[0]!.id);
+      },
+    );
 
     it("records a deferred deep search before any provider call and does not charge a disabled provider's window", async () => {
       const ownerId = await owner();
