@@ -1,0 +1,29 @@
+name: scoutalert-home-relay
+services:
+  relay:
+    image: haproxy:3.2-alpine@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
+    restart: unless-stopped
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 32m
+    logging:
+      driver: local
+      options: {max-size: 2m, max-file: "2"}
+    volumes:
+      - ./home-relay.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "127.0.0.1:15432:15432"
+      - "127.0.0.1:16379:16379"
+      - "127.0.0.1:17233:17233"
+    networks: [data, loopback]
+networks:
+  data:
+    external: true
+    name: scoutalert_data
+  # Docker 25 needs a regular bridge to create host-side loopback listeners.
+  loopback:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.host_binding_ipv4: "127.0.0.1"
+      com.docker.network.bridge.enable_ip_masquerade: "false"

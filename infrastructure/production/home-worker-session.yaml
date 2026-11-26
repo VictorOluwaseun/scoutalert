@@ -1,0 +1,59 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Allow the home discovery worker to forward the three ScoutAlert services on its production instance.
+Parameters:
+  InstanceId:
+    Type: AWS::EC2::Instance::Id
+
+Resources:
+  Ports:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: ScoutAlert-HomeWorkerPorts
+      DocumentType: Session
+      DocumentFormat: JSON
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: "1.0"
+        description: Forward a local ScoutAlert connection to its corresponding production relay.
+        sessionType: Port
+        parameters:
+          portNumber:
+            type: String
+            allowedPattern: "^(15432|16379|17233)$"
+          localPortNumber:
+            type: String
+            allowedPattern: "^(15432|16379|17233)$"
+        properties:
+          type: LocalPortForwarding
+          portNumber: "{{ portNumber }}"
+          localPortNumber: "{{ localPortNumber }}"
+  Forwarder:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: scoutalert-home-vicmac
+      Tags:
+        - {Key: Application, Value: ScoutAlert}
+        - {Key: Purpose, Value: HomeWorkerForwarding}
+      Policies:
+        - PolicyName: ForwardScoutAlertServices
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: RequireAuthorizedDocumentOnScoutAlertInstance
+                Effect: Allow
+                Action: ssm:StartSession
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${InstanceId}"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${Ports}"
+                Condition:
+                  BoolIfExists: {"ssm:SessionDocumentAccessCheck": "true"}
+              - Sid: DenyOtherTargetsAndSessionDocuments
+                Effect: Deny
+                Action: ssm:StartSession
+                NotResource:
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${InstanceId}"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${Ports}"
+              - Sid: OpenAndEndOwnConnections
+                Effect: Allow
+                Action: [ssmmessages:OpenDataChannel, ssm:TerminateSession]
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:session/${!aws:username}-*"

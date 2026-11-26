@@ -1,0 +1,20 @@
+[Unit]
+Description=Private ScoutAlert connection on port %i
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/share/scoutalert/tools/bin:/usr/bin:/bin
+Environment=AWS_SHARED_CREDENTIALS_FILE=%h/.config/scoutalert/forwarding-credentials
+Environment=AWS_CONFIG_FILE=/dev/null
+Environment=AWS_EC2_METADATA_DISABLED=true
+Environment=AWS_PAGER=
+EnvironmentFile=%h/.config/scoutalert/forwarding.env
+ExecStart=%h/.local/share/scoutalert/tools/bin/aws ssm start-session --target ${SCOUTALERT_INSTANCE_ID} --document-name ScoutAlert-HomeWorkerPorts --parameters portNumber=%i,localPortNumber=%i
+Restart=always
+RestartSec=10s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
