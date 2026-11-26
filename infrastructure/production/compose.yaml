@@ -63,7 +63,7 @@ services:
       BIND_ON_IP: 0.0.0.0
       GOMEMLIMIT: 300MiB
       GOMAXPROCS: "2"
-    mem_limit: 384m
+    mem_limit: 512m
     volumes: [./temporal.yaml:/etc/temporal/scoutalert.yaml:ro]
     networks: [data]
     depends_on:
