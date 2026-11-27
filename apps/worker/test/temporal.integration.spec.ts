@@ -2,14 +2,49 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll, afterAll, describe, expect, it } from "vitest";
+import { loadEnvFile } from "node:process";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
+import { sql } from "kysely";
+import { createPostgresClient, migrateDatabase } from "@repo/adapters/database";
+import {
+  NodeScoutActivationIdentity,
+  PostgresScoutActivationUnitOfWork,
+} from "@repo/adapters/onboarding";
+import {
+  createSmtpClient,
+  PostgresOpportunityDeliveryRepository,
+  ScoutEmailTemplates,
+  SmtpEmailProvider,
+} from "@repo/adapters/notifications";
+import {
+  PostgresDiscoveryIntentRepository,
+  PostgresScoutingRepository,
+  PostgresSourceRepository,
+} from "@repo/adapters/scouting";
+import { DeliverOpportunityDigests } from "@repo/core/notifications";
+import { ActivateScout, ReviewSearchDraft } from "@repo/core/onboarding";
+import {
+  RefreshSource,
+  ScoutOpportunities,
+  type ScoutRunRequest,
+} from "@repo/core/scouting";
 import {
   Connection,
   WorkflowExecutionAlreadyStartedError,
 } from "@temporalio/client";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
+import { createNamespace } from "@temporalio/testing/lib/utils.js";
 import { Worker } from "@temporalio/worker";
 import { DiscoveryOutboxRelay } from "../src/dispatch/outbox-relay.js";
+import { posting, search } from "./fixtures/intelligence.js";
 
 const enabled = process.env.TEMPORAL_INTEGRATION === "1";
 const namespace = `scoutalert-test-${randomUUID()}`;
@@ -30,10 +65,7 @@ describe.skipIf(!enabled)(
       });
 
       try {
-        await connection.workflowService.registerNamespace({
-          namespace,
-          workflowExecutionRetentionPeriod: { seconds: 86400 },
-        });
+        await createNamespace(connection, namespace, 1);
       } finally {
         await connection.close();
       }
@@ -101,7 +133,7 @@ describe.skipIf(!enabled)(
         namespace,
         taskQueue: "scout-matching-v1",
         activities: {
-          scout: async (input) => {
+          scout: async (input: ScoutRunRequest) => {
             received.push(input);
             return "done";
           },
@@ -189,6 +221,295 @@ describe.skipIf(!enabled)(
         await schedule.delete();
       }
     }, 30_000);
+
+    describe.runIf(process.env.SCOUTING_INTEGRATION === "1")(
+      "08:00 Lagos search missed until 19:00",
+      () => {
+        let admin: ReturnType<typeof createPostgresClient>;
+        let db: ReturnType<typeof createPostgresClient>;
+        let schema: string;
+
+        beforeEach(async () => {
+          loadEnvFile(new URL("../../api/.env", import.meta.url));
+          const url = new URL(process.env.DATABASE_URL!);
+          url.pathname = "/scoutalert_test";
+          admin = createPostgresClient(url.toString());
+          schema = `evening_catchup_${randomUUID().replaceAll("-", "")}`;
+          await sql`CREATE SCHEMA ${sql.id(schema)}`.execute(admin);
+          url.searchParams.set("options", `-c search_path=${schema}`);
+          db = createPostgresClient(url.toString());
+          await migrateDatabase(db, schema);
+        });
+
+        afterEach(async () => {
+          await db?.destroy();
+          await sql`DROP SCHEMA IF EXISTS ${sql.id(schema)} CASCADE`.execute(
+            admin,
+          );
+          await admin?.destroy();
+        });
+
+        /** Seeds the previous day's completed search. No refresh is dispatched during the simulated outage. */
+        async function seedDailyScout(
+          target: string,
+          previous: Date,
+          records: PostgresScoutingRepository,
+        ) {
+          const ownerId = randomUUID();
+          const recipient = `${ownerId}@scoutalert.test`;
+          await db
+            .insertInto("users")
+            .values({ id: ownerId, email: recipient, verified_at: previous })
+            .execute();
+          const activate = new ActivateScout(
+            new ReviewSearchDraft(),
+            new PostgresScoutActivationUnitOfWork(db),
+            new NodeScoutActivationIdentity(),
+            () => previous,
+          );
+          const scout = await activate.execute(ownerId, "evening-test", {
+            key: randomUUID(),
+            confirmed: true,
+            search: { ...search, target },
+            alerts: {
+              frequency: "daily",
+              timezone: "Africa/Lagos",
+              deliveryTime: "08:00",
+              weekday: "Monday",
+              promptAlerts: false,
+              consent: true,
+              consentVersion: "opportunity-alerts-v1",
+            },
+          });
+          const intents = new PostgresDiscoveryIntentRepository(db);
+          const [initial] = await intents.claim();
+          await intents.acknowledge(initial!.id, initial!.lease);
+          const run = await records.begin(initial!.request);
+          await records.complete(run!, []);
+          await sql`UPDATE discovery_runs SET started_at=${previous},finished_at=${previous} WHERE id=${initial!.id}::uuid`.execute(
+            db,
+          );
+          await sql`UPDATE outbox_events SET created_at=${previous},published_at=${previous} WHERE id=${initial!.id}::uuid`.execute(
+            db,
+          );
+          await sql`UPDATE scouts SET discovery_requested_at=${previous} WHERE id=${scout.id}::uuid`.execute(
+            db,
+          );
+          return { scoutId: scout.id, recipient };
+        }
+
+        it.each([
+          { target: search.target, expected: 1 },
+          { target: "Railway Signal Engineer", expected: 0 },
+        ])(
+          "completes one evening refresh for $target and sends $expected email(s)",
+          async ({ target, expected }) => {
+            const day = new Intl.DateTimeFormat("en-CA", {
+              timeZone: "Africa/Lagos",
+            }).format(new Date());
+            const due = new Date(`${day}T08:00:00+01:00`);
+            const returned = new Date(`${day}T19:00:00+01:00`);
+            let clock = returned;
+            const records = new PostgresScoutingRepository(db, 1440, 2);
+            const { scoutId, recipient } = await seedDailyScout(
+              target,
+              new Date(due.getTime() - 86_400_000),
+              records,
+            );
+            expect(
+              await records.reconcile(
+                "before-due",
+                new Date(due.getTime() - 1),
+              ),
+            ).toBe(0);
+
+            const matching = new ScoutOpportunities(records);
+            const source = new RefreshSource(new PostgresSourceRepository(db), {
+              read: async (id, at) => ({
+                source: id,
+                scope: "complete",
+                checkedAt: at.toISOString(),
+                postings: [{ ...posting, sourceUpdatedAt: at.toISOString() }],
+              }),
+            });
+            const relay = new DiscoveryOutboxRelay(
+              new PostgresDiscoveryIntentRepository(db, {
+                refreshMinutes: 1440,
+                dispatchIntervalMinutes: 25,
+              }),
+              env.client,
+            );
+            const smtp = createSmtpClient({
+              host: "127.0.0.1",
+              port: 1025,
+              secure: false,
+            });
+            const delivery = new DeliverOpportunityDigests(
+              new PostgresOpportunityDeliveryRepository(db, () => clock),
+              new SmtpEmailProvider(smtp, {
+                address: "no-reply@scoutalert.test",
+                name: "ScoutAlert",
+              }),
+              new ScoutEmailTemplates("http://localhost:3030"),
+              () => clock,
+            );
+            const queue = "scout-workflows-v1";
+            const options = {
+              taskQueue: queue,
+              workflowExecutionTimeout: "15 seconds",
+            } as const;
+            const connection = { connection: env.nativeConnection, namespace };
+            // Compress the minute interval so the real scheduler can fire while the pollers are offline.
+            const schedule = await env.client.schedule.create({
+              scheduleId: `evening-${scoutId}`,
+              spec: { intervals: [{ every: "1 second" }] },
+              action: {
+                type: "startWorkflow",
+                workflowType: "maintenanceWorkflow",
+                ...options,
+              },
+              policies: { overlap: "SKIP", catchupWindow: "1 hour" },
+            });
+            const latestTick = async () =>
+              (await schedule.describe()).info.recentActions.at(-1)?.action
+                .workflow;
+
+            /** Waits for a new automatic schedule action and returns its specific workflow execution. */
+            async function waitForTickAfter(previousId?: string) {
+              await expect
+                .poll(
+                  async () => {
+                    const action = await latestTick();
+                    return Boolean(action && action.workflowId !== previousId);
+                  },
+                  { timeout: 10_000 },
+                )
+                .toBe(true);
+              const action = (await latestTick())!;
+              return env.client.workflow.getHandle(
+                action.workflowId,
+                action.firstExecutionRunId,
+              );
+            }
+
+            try {
+              const tick = await waitForTickAfter();
+              const workers = await Promise.all([
+                Worker.create({
+                  ...connection,
+                  taskQueue: queue,
+                  workflowsPath,
+                }),
+                Worker.create({
+                  ...connection,
+                  taskQueue: "scout-sources-v1",
+                  activities: {
+                    refreshSource: (id: string) =>
+                      source.execute(id, new Date()),
+                  },
+                }),
+                Worker.create({
+                  ...connection,
+                  taskQueue: "scout-matching-v1",
+                  activities: {
+                    reconcile: () =>
+                      records.reconcile(
+                        String(Math.floor(clock.getTime() / 60_000)),
+                        clock,
+                      ),
+                    scout: matching.execute.bind(matching),
+                    failRun: records.fail.bind(records),
+                  },
+                }),
+                Worker.create({
+                  ...connection,
+                  taskQueue: "scout-delivery-v1",
+                  activities: { deliverDigests: () => delivery.execute(clock) },
+                }),
+              ]);
+              const checks = (async () => {
+                await tick.result();
+                const refreshes = db
+                  .selectFrom("outbox_events")
+                  .select("id")
+                  .where("aggregate_id", "=", scoutId)
+                  .where("event_type", "=", "scout.refresh_requested");
+                const [refresh] = await refreshes.execute();
+                expect(refresh).toBeDefined();
+                await env.client.workflow.execute("sourceWorkflow", {
+                  ...options,
+                  workflowId: randomUUID(),
+                  args: [posting.source],
+                });
+                await relay.dispatch();
+                await env.client.connection.withDeadline(
+                  Date.now() + 15_000,
+                  () =>
+                    env.client.workflow
+                      .getHandle(`scout-run-${refresh!.id}`)
+                      .result(),
+                );
+                const run = await db
+                  .selectFrom("discovery_runs")
+                  .select(["status", "match_count"])
+                  .where("id", "=", refresh!.id)
+                  .executeTakeFirstOrThrow();
+                expect(run).toEqual({
+                  status: "completed",
+                  match_count: expected,
+                });
+
+                for (let minute = 1; minute <= 2; minute++) {
+                  clock = new Date(returned.getTime() + minute * 60_000);
+                  const nextTick = await waitForTickAfter(
+                    (await latestTick())!.workflowId,
+                  );
+                  await nextTick.result();
+                  await relay.dispatch();
+                }
+                await schedule.pause();
+                expect(await refreshes.execute()).toHaveLength(1);
+              })();
+              await Promise.all(
+                workers.map((worker) => worker.runUntil(checks)),
+              );
+            } finally {
+              smtp.close();
+              await schedule.delete();
+            }
+
+            const deliveries = await db
+              .selectFrom("opportunity_deliveries")
+              .select(["status", "window_key", "recipient"])
+              .execute();
+            expect(deliveries).toHaveLength(expected);
+            const inbox = new URL("http://127.0.0.1:8025/api/v1/search");
+            inbox.searchParams.set("query", `to:${recipient}`);
+            const mail = (await fetch(inbox).then((response) =>
+              response.json(),
+            )) as { messages: { ID: string; Subject: string }[] };
+            expect(mail.messages).toHaveLength(expected);
+            if (expected === 0) {
+              return;
+            }
+            expect(deliveries[0]).toEqual({
+              status: "accepted",
+              window_key: `digest:Africa/Lagos:${day}:08:00`,
+              recipient,
+            });
+            expect(mail.messages[0]!.Subject).toContain(
+              "1 opportunity to review",
+            );
+            const message = (await fetch(
+              `http://127.0.0.1:8025/api/v1/message/${mail.messages[0]!.ID}`,
+            ).then((response) => response.json())) as { Text: string };
+            expect(message.Text).toContain(posting.title);
+            expect(message.Text).toContain(posting.url);
+          },
+          45_000,
+        );
+      },
+    );
 
     it("recovers an admitted run after the workflow worker stops, retries activity failure, and replays saved history", async () => {
       const workflowId = `recovery-${randomUUID()}`;
