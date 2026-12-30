@@ -1,3 +1,4 @@
+import * as opportunityFollowUp from "./migrations/20261230-opportunity-follow-up.js";
 import * as discoveryCatchUp from "./migrations/20261125-discovery-catch-up.js";
 import * as betaBudget from "./migrations/20261109-beta-budget.js";
 import * as fairTokenPacing from "./migrations/20261102-token-pacing-fairness.js";
@@ -39,6 +40,7 @@ export async function migrateDatabase(
     migrationTableSchema,
     provider: {
       getMigrations: async () => ({
+        "20261230-opportunity-follow-up": opportunityFollowUp,
         "20261125-discovery-catch-up": discoveryCatchUp,
         "20261109-beta-budget": betaBudget,
         "20261102-token-pacing-fairness": fairTokenPacing,

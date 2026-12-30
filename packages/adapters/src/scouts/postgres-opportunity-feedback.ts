@@ -103,6 +103,15 @@ export class PostgresOpportunityFeedbackRepository extends OpportunityFeedbackRe
           },
         })
         .execute();
+      // Marking a neutral item applied or undoing that choice only affects delivery.
+      const affectsSearch = [current?.value, input.value].some(
+        (value) => value === "hidden" || value === "relevant",
+      );
+
+      if (!affectsSearch) {
+        return feedback;
+      }
+
       // Feedback affects candidate ordering and ranking, so request fresh runs without changing confirmed briefs.
       const scouts = await tx
         .selectFrom("scouts")

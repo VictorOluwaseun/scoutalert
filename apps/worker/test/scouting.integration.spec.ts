@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { loadEnvFile } from "node:process";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { createPostgresClient, migrateDatabase } from "@repo/adapters/database";
+import { PostgresOpportunityFeedbackRepository } from "@repo/adapters/scouts";
 import {
   PostgresScoutActivationUnitOfWork,
   NodeScoutActivationIdentity,
@@ -31,6 +32,7 @@ import {
 } from "@repo/core/scouting";
 import {
   DeliverOpportunityDigests,
+  digestWindow,
   EmailProvider,
   EmailSubmissionError,
 } from "@repo/core/notifications";
@@ -438,9 +440,12 @@ describe.skipIf(!enabled)(
       ).toBe("searching");
     });
 
-    it("groups overlapping scouts, submits once to Mailpit, and records provider acceptance", async () => {
+    it("groups overlapping scouts started with daily alerts and sends one digest to Mailpit", async () => {
       await snapshot();
-      const { ownerId, scouts } = await fixture(2);
+      const { ownerId, scouts } = await fixture(2, search, {
+        ...alerts,
+        consentVersion: "opportunity-alerts-v2",
+      });
 
       for (const scout of scouts) {
         await run(ownerId, scout.id);
@@ -449,7 +454,7 @@ describe.skipIf(!enabled)(
       const ledger = new PostgresOpportunityDeliveryRepository(db);
       const smtp = createSmtpClient({
         host: "127.0.0.1",
-        port: 1025,
+        port: Number(process.env.MAILPIT_SMTP_PORT ?? 1025),
         secure: false,
       });
       const delivery = new DeliverOpportunityDigests(
@@ -498,6 +503,134 @@ describe.skipIf(!enabled)(
       } finally {
         smtp.close();
       }
+    });
+
+    it("emails new matches before the digest, deduplicates simultaneous triggers and sends later matches the same day", async () => {
+      const { ownerId, scouts } = await fixture(2, search, {
+        ...alerts,
+        deliveryTime: "08:00",
+        immediateAlerts: true,
+        consentVersion: "opportunity-alerts-v3",
+      });
+      const beforeDigest = new Date();
+      beforeDigest.setUTCHours(3, 0, 0, 0);
+      let clock = beforeDigest;
+      const smtp = createSmtpClient({
+        host: "127.0.0.1",
+        port: Number(process.env.MAILPIT_SMTP_PORT ?? 1025),
+        secure: false,
+      });
+      const ledger = new PostgresOpportunityDeliveryRepository(db, () => clock);
+      const delivery = new DeliverOpportunityDigests(
+        ledger,
+        new SmtpEmailProvider(smtp, {
+          address: "no-reply@scoutalert.test",
+          name: "ScoutAlert",
+        }),
+        new ScoutEmailTemplates("http://localhost:3030"),
+        () => clock,
+      );
+      try {
+        await snapshot();
+        for (const scout of scouts) {
+          await run(ownerId, scout.id);
+        }
+        const attempts = await Promise.all([
+          delivery.execute(clock, ownerId),
+          delivery.execute(clock, ownerId),
+        ]);
+        expect(attempts.sort()).toEqual([0, 1]);
+        clock = new Date(beforeDigest.getTime() + 6 * 3_600_000);
+        await sql`UPDATE delivery_scan_cursor SET after_owner=NULL WHERE id=1`.execute(
+          db,
+        );
+        await delivery.execute(clock);
+        const second = {
+          ...posting,
+          id: "example:second",
+          externalId: "second",
+          familyId: "example:second",
+          url: "https://example.com/second",
+          title: "Senior Product Designer",
+        };
+        await snapshot([posting, second]);
+        await run(ownerId, scouts[0]!.id);
+        expect(await delivery.execute(clock, ownerId)).toBe(1);
+        expect(await delivery.execute(clock, ownerId)).toBe(0);
+        const sent = await db
+          .selectFrom("opportunity_deliveries")
+          .select(["window_key", "status"])
+          .where("owner_id", "=", ownerId)
+          .execute();
+        expect(sent).toHaveLength(2);
+        for (const message of sent) {
+          expect(message.window_key).toMatch(/^immediate:/);
+          expect(message.status).toBe("accepted");
+        }
+        const inbox = new URL("http://127.0.0.1:8025/api/v1/search");
+        inbox.searchParams.set(
+          "query",
+          `to:scouting-${ownerId}@scoutalert.test`,
+        );
+        const captured = (await fetch(inbox).then((response) =>
+          response.json(),
+        )) as { messages: { Subject: string }[] };
+        expect(captured.messages.map((message) => message.Subject)).toEqual([
+          "ScoutAlert: 1 new opportunity to review",
+          "ScoutAlert: 1 new opportunity to review",
+        ]);
+      } finally {
+        smtp.close();
+      }
+    });
+
+    it("leaves a rejected immediate batch for the digest and blocks delivery after an opt-out", async () => {
+      await snapshot();
+      const choices: ScoutAlerts = {
+        ...alerts,
+        immediateAlerts: true,
+        consentVersion: "opportunity-alerts-v3",
+      };
+      const { ownerId, scouts } = await fixture(1, search, choices);
+      await run(ownerId, scouts[0]!.id);
+      const now = new Date();
+      const ledger = new PostgresOpportunityDeliveryRepository(db, () => now);
+      const candidates = await ledger.candidates(ownerId);
+      const first = await ledger.prepare(ownerId, "immediate", candidates);
+      expect(first).not.toBeNull();
+      await ledger.finish(first!.id, "rejected");
+      expect(await ledger.prepare(ownerId, "immediate", candidates)).toBeNull();
+      const digest = await ledger.prepare(
+        ownerId,
+        digestWindow(choices, now)!,
+        candidates,
+      );
+      expect(digest?.opportunities.map((item) => item.id)).toEqual([
+        posting.id,
+      ]);
+      await ledger.finish(digest!.id, "rejected");
+
+      const other = await fixture(1, search, choices);
+      await run(other.ownerId, other.scouts[0]!.id);
+      const pending = await ledger.candidates(other.ownerId);
+      expect(pending).toHaveLength(1);
+      await db
+        .updateTable("notification_preferences")
+        .set({
+          preferences: {
+            ...choices,
+            frequency: "dashboard",
+            consent: false,
+            immediateAlerts: false,
+          },
+          email_enabled: false,
+          version: 2,
+        })
+        .where("owner_id", "=", other.ownerId)
+        .execute();
+      expect(
+        await ledger.prepare(other.ownerId, "immediate", pending),
+      ).toBeNull();
     });
 
     it.each([60, 120])(
@@ -645,5 +778,198 @@ describe.skipIf(!enabled)(
         ).rows[0]?.status,
       ).toBe("unknown");
     });
+
+    /** Rewinds the shared maintenance cursor so this simulated scan always includes the test account. */
+    async function rewindDeliveryScan(): Promise<void> {
+      await sql`UPDATE delivery_scan_cursor SET after_owner=NULL WHERE id=1`.execute(
+        db,
+      );
+    }
+
+    /** Limits the fair maintenance scan to the assertions for this synthetic recipient. */
+    async function scheduledCandidates(
+      ledger: PostgresOpportunityDeliveryRepository,
+      ownerId: string,
+    ) {
+      await rewindDeliveryScan();
+      return (await ledger.candidates()).filter(
+        (item) => item.ownerId === ownerId,
+      );
+    }
+
+    it("sends one digest reminder after 48 hours across scouts and never restarts the timer on rediscovery", async () => {
+      await snapshot();
+      const { ownerId, scouts } = await fixture(2, search, {
+        ...alerts,
+        immediateAlerts: true,
+        consentVersion: "opportunity-alerts-v3",
+      });
+      for (const scout of scouts) {
+        await run(ownerId, scout.id);
+      }
+
+      const start = Date.now();
+      let clock = new Date(start);
+      const ledger = new PostgresOpportunityDeliveryRepository(db, () => clock);
+      const smtp = createSmtpClient({
+        host: "127.0.0.1",
+        port: Number(process.env.MAILPIT_SMTP_PORT ?? 1025),
+        secure: false,
+      });
+      const delivery = new DeliverOpportunityDigests(
+        ledger,
+        new SmtpEmailProvider(smtp, {
+          address: "no-reply@scoutalert.test",
+          name: "ScoutAlert",
+        }),
+        new ScoutEmailTemplates("http://localhost:3030"),
+        () => clock,
+      );
+
+      try {
+        expect(await delivery.execute(clock, ownerId)).toBe(1);
+        const due = start + 48 * 3_600_000;
+        clock = new Date(due - 1);
+        expect(await scheduledCandidates(ledger, ownerId)).toHaveLength(0);
+        clock = new Date(due);
+        expect(await delivery.execute(clock, ownerId)).toBe(0);
+        await rewindDeliveryScan();
+        await delivery.execute(clock);
+
+        clock = new Date(due + 7 * 86_400_000);
+        await run(ownerId, scouts[0]!.id);
+        expect(await delivery.execute(clock, ownerId)).toBe(0);
+        await rewindDeliveryScan();
+        await delivery.execute(clock);
+        const sent = await db
+          .selectFrom("opportunity_deliveries")
+          .select(["contents", "status", "window_key"])
+          .where("owner_id", "=", ownerId)
+          .orderBy("finished_at")
+          .execute();
+        expect(sent).toHaveLength(2);
+        expect(sent[1]?.window_key).toMatch(/^digest:/);
+        expect(sent[1]?.status).toBe("accepted");
+        expect(sent[1]?.contents.opportunities).toHaveLength(1);
+        expect(sent[1]?.contents.opportunities[0]).toMatchObject({
+          id: posting.id,
+          followUp: true,
+        });
+        expect(sent[1]?.contents.opportunities[0]?.scouts).toHaveLength(2);
+
+        const inbox = new URL("http://127.0.0.1:8025/api/v1/search");
+        inbox.searchParams.set(
+          "query",
+          `to:scouting-${ownerId}@scoutalert.test`,
+        );
+        const captured = (await fetch(inbox).then((response) =>
+          response.json(),
+        )) as { messages: { Subject: string }[] };
+        expect(
+          captured.messages.map((message) => message.Subject).sort(),
+        ).toEqual([
+          "ScoutAlert: 1 new opportunity to review",
+          "ScoutAlert: Reminder for 1 opportunity",
+        ]);
+      } finally {
+        smtp.close();
+      }
+    });
+
+    it("keeps the original reservation when a mixed digest is rejected and only schedules its new item after acceptance", async () => {
+      await snapshot();
+      const { ownerId, scouts } = await fixture();
+      await run(ownerId, scouts[0]!.id);
+      let clock = new Date();
+      const ledger = new PostgresOpportunityDeliveryRepository(db, () => clock);
+      /** Claims the current scheduled window with freshly read eligibility. */
+      async function prepareDigest() {
+        return ledger.prepare(
+          ownerId,
+          digestWindow(alerts, clock)!,
+          await scheduledCandidates(ledger, ownerId),
+        );
+      }
+      const original = await prepareDigest();
+      await ledger.finish(original!.id, "accepted");
+      clock = new Date(clock.getTime() + 48 * 3_600_000);
+      const next = {
+        ...posting,
+        id: "example:new",
+        externalId: "new",
+        familyId: "example:new",
+        url: "https://example.com/new",
+        title: "Senior Product Designer",
+      };
+      await snapshot([posting, next]);
+      await run(ownerId, scouts[0]!.id);
+      const mixed = await prepareDigest();
+      expect(
+        mixed?.opportunities.map((item) => [item.id, !!item.followUp]),
+      ).toEqual([
+        [next.id, false],
+        [posting.id, true],
+      ]);
+      await ledger.finish(mixed!.id, "rejected");
+      clock = new Date(clock.getTime() + 86_400_000);
+      const retry = await prepareDigest();
+      expect(retry?.opportunities).toEqual(mixed?.opportunities);
+      await ledger.finish(retry!.id, "accepted");
+      clock = new Date(clock.getTime() + 48 * 3_600_000);
+      const due = await scheduledCandidates(ledger, ownerId);
+      expect(due.map((item) => item.opportunity.id)).toEqual([next.id]);
+      expect(due[0]?.followUpTo).toBe(retry!.id);
+    });
+
+    it.each(["hidden", "applied"] as const)(
+      "rechecks %s just before reserving a due reminder across scouts",
+      async (value) => {
+        await snapshot();
+        const { ownerId, scouts } = await fixture(2);
+        for (const scout of scouts) {
+          await run(ownerId, scout.id);
+        }
+        let clock = new Date();
+        const ledger = new PostgresOpportunityDeliveryRepository(
+          db,
+          () => clock,
+        );
+        const feedback = new PostgresOpportunityFeedbackRepository(db);
+        const original = await ledger.prepare(
+          ownerId,
+          digestWindow(alerts, clock)!,
+          await scheduledCandidates(ledger, ownerId),
+        );
+        await ledger.finish(original!.id, "accepted");
+        clock = new Date(clock.getTime() + 48 * 3_600_000);
+        const window = digestWindow(alerts, clock)!;
+        const due = await scheduledCandidates(ledger, ownerId);
+        expect(due).toHaveLength(2);
+        await feedback.record(ownerId, posting.id, {
+          key: randomUUID(),
+          value,
+          version: 0,
+        });
+        expect(await scheduledCandidates(ledger, ownerId)).toHaveLength(0);
+        expect(await ledger.prepare(ownerId, window, due)).toBeNull();
+        await feedback.record(ownerId, posting.id, {
+          key: randomUUID(),
+          value: "none",
+          version: 1,
+        });
+        const restored = await scheduledCandidates(ledger, ownerId);
+        const competing = await Promise.all([
+          ledger.prepare(ownerId, window, restored),
+          ledger.prepare(ownerId, window, restored),
+        ]);
+        expect(competing.filter(Boolean)).toHaveLength(1);
+        await ledger.finish(competing.find(Boolean)!.id, "unknown");
+        clock = new Date(clock.getTime() + 7 * 86_400_000);
+        expect(await scheduledCandidates(ledger, ownerId)).toHaveLength(0);
+        expect(
+          await ledger.prepare(ownerId, digestWindow(alerts, clock)!, restored),
+        ).toBeNull();
+      },
+    );
   },
 );

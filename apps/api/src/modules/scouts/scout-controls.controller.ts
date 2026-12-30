@@ -49,7 +49,7 @@ const feedbackSchema = z.strictObject({
   key: z.uuid(),
   version: z.number().int().min(0).max(2147483646),
   postingId: z.string().min(1).max(300),
-  value: z.enum(['relevant', 'hidden', 'none']),
+  value: z.enum(['relevant', 'applied', 'hidden', 'none']),
 });
 
 /** Authenticated controls bind every mutation to the verified session, never a browser-supplied owner. */

@@ -86,7 +86,7 @@ export class PostgresSocialRetentionRepository {
     await sql`DELETE FROM intelligence_tasks WHERE posting_id=ANY(${postings}::text[])`.execute(
       this.tx,
     );
-    await sql`UPDATE opportunity_deliveries d SET contents=jsonb_set(contents,'{opportunities}',coalesce((SELECT jsonb_agg(value) FROM jsonb_array_elements(d.contents->'opportunities') WHERE NOT(value->>'id'=ANY(${postings}::text[]))),'[]'::jsonb)) WHERE EXISTS(SELECT 1 FROM opportunity_delivery_items i WHERE i.delivery_id=d.id AND i.posting_id=ANY(${postings}::text[]))`.execute(
+    await sql`UPDATE opportunity_deliveries d SET contents=jsonb_set(contents,'{opportunities}',coalesce((SELECT jsonb_agg(value) FROM jsonb_array_elements(d.contents->'opportunities') WHERE NOT(value->>'id'=ANY(${postings}::text[]))),'[]'::jsonb)) WHERE EXISTS(SELECT 1 FROM opportunity_delivery_items i WHERE (i.delivery_id=d.id OR i.follow_up_delivery_id=d.id) AND i.posting_id=ANY(${postings}::text[]))`.execute(
       this.tx,
     );
     await sql`UPDATE web_lead_reviews SET input=jsonb_set(input-'nativeContext','{text}','""'::jsonb),result=NULL,state='failed',failure='source_unavailable',lease_token=NULL,lease_until=NULL WHERE lead_id=ANY(${leads}::text[])`.execute(

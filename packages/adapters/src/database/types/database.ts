@@ -196,13 +196,14 @@ export interface ScoutAlertDatabase {
     window_key: string;
     recipient: string;
     contents: {
-      opportunities: OpportunityView[];
+      opportunities: import("@repo/core/notifications").OpportunityEmailItem[];
       contributions: {
         scoutId: string;
         scoutVersion: number;
         preferenceVersion: number;
         postingId: string;
         postingVersion: number;
+        followUpTo?: string | null;
       }[];
     };
     status: "submitting" | "accepted" | "rejected" | "unknown";
@@ -214,6 +215,8 @@ export interface ScoutAlertDatabase {
     owner_id: string;
     posting_id: string;
     delivery_id: string;
+    follow_up_due_at: Timestamp | null;
+    follow_up_delivery_id: string | null;
   };
   delivery_scan_cursor: {
     id: 1;

@@ -301,7 +301,7 @@ describe.skipIf(!enabled)(
       await observe();
       const smtp = createSmtpClient({
         host: "127.0.0.1",
-        port: 1025,
+        port: Number(process.env.MAILPIT_SMTP_PORT ?? 1025),
         secure: false,
       });
       const delivery = new DeliverOpportunityDigests(

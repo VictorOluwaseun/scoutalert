@@ -1,6 +1,6 @@
 /** Explicit recipient-level feedback applies to a posting across their scouts, never to other people. */
 export interface OpportunityFeedback {
-  value: "relevant" | "hidden" | "none";
+  value: "relevant" | "applied" | "hidden" | "none";
   version: number;
 }
 
