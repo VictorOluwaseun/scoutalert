@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 
 const origin = process.env.SCOUTALERT_WEB_ORIGIN ?? "http://localhost:3030";
 const mailbox = process.env.MAILPIT_HTTP_URL ?? "http://127.0.0.1:8025";
@@ -213,7 +214,7 @@ async function checkConnection() {
   const editPage = await readPage(`/dashboard/scouts/${saved.body.id}`);
   assert.equal(editPage.status, 200);
   const editorHtml = await editPage.text();
-  assert.match(editorHtml, /Edit your scout/);
+  assert.match(editorHtml, /Edit search/);
   assert.match(editorHtml, /Countries covered by these details/);
   const invalid = await call(changePath, {
     key: randomUUID(),
@@ -258,6 +259,11 @@ async function checkConnection() {
     403,
   );
   assert.equal((await call("/api/scouts/feedback", feedbackBody)).status, 404);
+  assert.equal(
+    (await call("/api/scouts/feedback", { ...feedbackBody, value: "applied" }))
+      .status,
+    404,
+  );
   assert.equal((await call("/api/identity/logout", {})).status, 200);
   assert.equal((await call("/api/scouts")).status, 401);
   const signedOut = await readPage("/dashboard");
@@ -275,8 +281,195 @@ async function checkConnection() {
   );
 }
 
+/** Checks the actual mobile forms, local SMTP proof exchange and saved edits on a synthetic beta account. */
+async function checkPhoneJourney() {
+  for (const endpoint of [origin, mailbox]) {
+    assert.ok(
+      ["localhost", "127.0.0.1", "[::1]"].includes(new URL(endpoint).hostname),
+      "Use a local app and test inbox.",
+    );
+  }
+  const require = createRequire(
+    new URL("../packages/adapters/package.json", import.meta.url),
+  );
+  const { chromium } = require("playwright");
+  const browser = await chromium.launch({ headless: true, channel: "chrome" });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      timezoneId: "Africa/Lagos",
+    });
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new URL("/onboarding?step=goal&new=1", origin).href);
+    const goal = page.getByLabel("What would you like your scout to find?");
+    await goal.fill(
+      "Find remote-only website redesign projects I can do from Nigeria.",
+    );
+    await page.getByRole("button", { name: "Continue with email" }).click();
+    await page.waitForURL("**step=email");
+    await page
+      .getByLabel("Email address")
+      .fill(`phone-${randomUUID()}@scoutalert.test`);
+    const dailyNotice = page.getByText(
+      /email new matches right away.*daily digest/i,
+    );
+    assert.equal(await page.getByRole("checkbox").count(), 0);
+    const codeSent = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/identity/code") &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Send verification code" }).click();
+    const challenge = await codeSent;
+    assert.equal(challenge.status(), 200);
+    const field = page.getByLabel("Six-digit code");
+    await field.waitFor();
+    await dailyNotice.waitFor();
+    assert.equal(await page.getByRole("checkbox").count(), 0);
+    assert.equal(new URL(page.url()).searchParams.get("step"), "email");
+    await field.fill(await readCode((await challenge.json()).id));
+    await page
+      .getByRole("button", { name: "Verify and start my scout" })
+      .click();
+    await page.waitForURL("**/dashboard");
+
+    const card = page.getByRole("region", { name: "Your scout", exact: true });
+    const edit = card.getByRole("link", { name: "Edit search" });
+    const settings = card.getByRole("link", { name: "Alert settings" });
+    await edit.waitFor();
+    const dailySchedule = card.getByText(
+      /Immediate emails.*Daily at 08:00.*Africa\/Lagos/,
+    );
+    await dailySchedule.waitFor();
+    const firstScoutId = (await edit.getAttribute("href")).split("/").at(-1);
+    const opportunities = page.getByRole("heading", {
+      name: "Opportunities",
+      exact: true,
+    });
+    assert.ok(
+      (await settings.boundingBox()).y < (await opportunities.boundingBox()).y,
+    );
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    );
+    await settings.click();
+    const immediate = page.getByRole("checkbox", {
+      name: /email new matches immediately/i,
+    });
+    await immediate.waitFor();
+    assert.equal(await immediate.isChecked(), true);
+    await page.getByLabel("Digest delivery time").fill("10:35");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await page.waitForURL("**/dashboard?updated=1");
+    await page.reload();
+    await card
+      .getByText(/Immediate emails.*Daily at 10:35.*Africa\/Lagos/)
+      .waitFor();
+    await edit.click();
+    const required = page.getByLabel("This work arrangement is a must-have.");
+    assert.equal(await required.isChecked(), true);
+    await page
+      .getByLabel("Work arrangement", { exact: true })
+      .selectOption("open");
+    assert.equal(await required.count(), 0);
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await page.waitForURL("**/dashboard?updated=1");
+    await edit.click();
+    assert.equal(
+      await page.getByLabel("Work arrangement", { exact: true }).inputValue(),
+      "open",
+    );
+
+    await page.goto(new URL("/dashboard", origin).href);
+    await card.getByRole("button", { name: "Pause scout" }).click();
+    await card.getByRole("button", { name: "Resume scout" }).waitFor();
+    await page.goto(new URL("/onboarding?step=goal&new=1", origin).href);
+    await goal.fill("Find data analyst jobs");
+    await dailyNotice.waitFor();
+    assert.equal(
+      await page.getByRole("checkbox", { name: /email me/i }).count(),
+      0,
+    );
+    await page.getByRole("button", { name: "Start my scout" }).click();
+    await page.waitForURL("**/dashboard");
+    await dailySchedule.waitFor();
+    await card.getByText("Find data analyst jobs").waitFor();
+    assert.equal(
+      await page.evaluate(() =>
+        localStorage.getItem("scoutalert:onboarding-preview:v1"),
+      ),
+      null,
+    );
+
+    await settings.click();
+    const frequency = page.getByLabel("How would you like updates?", {
+      exact: true,
+    });
+    await frequency.selectOption("dashboard");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await page.waitForURL("**/dashboard?updated=1");
+    await page.reload();
+    await card.getByText("Dashboard only · Opportunity emails off").waitFor();
+    await settings.click();
+    assert.equal(await frequency.inputValue(), "dashboard");
+    await frequency.selectOption("daily");
+    assert.equal(await immediate.isChecked(), false);
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await page.waitForURL("**/dashboard?updated=1");
+    await page.reload();
+    await card.getByText(/Daily at 08:00.*Africa\/Lagos/).waitFor();
+    assert.equal(await dailySchedule.count(), 0);
+    await settings.click();
+    await frequency.selectOption("weekly");
+    await page
+      .getByLabel("Delivery day", { exact: true })
+      .selectOption("Thursday");
+    assert.equal(await immediate.count(), 0);
+    assert.equal(
+      await page
+        .getByRole("checkbox", { name: /email me opportunities/i })
+        .count(),
+      0,
+    );
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await page.waitForURL("**/dashboard?updated=1");
+    await page.reload();
+    await card.getByText(/Every Thursday at 08:00.*Africa\/Lagos/).waitFor();
+
+    await page.goto(new URL("/onboarding?step=goal&new=1", origin).href);
+    await goal.fill("Find illustration projects");
+    await page.waitForFunction(
+      () =>
+        JSON.parse(localStorage.getItem("scoutalert:onboarding-preview:v1"))
+          ?.draft.goal === "Find illustration projects",
+    );
+    await page.goto(
+      new URL(`/onboarding?step=ready&scout=${firstScoutId}`, origin).href,
+    );
+    await page.getByRole("link", { name: "Go to my dashboard" }).waitFor();
+    await page.goto(new URL("/onboarding", origin).href);
+    await goal.waitFor();
+    assert.equal(await goal.inputValue(), "Find illustration projects");
+    assert.deepEqual(errors, []);
+    console.log(
+      "Phone journey passed with SMTP verification, immediate and daily defaults on both start paths, search edits, dashboard opt-out, daily and weekly scheduling and draft recovery.",
+    );
+  } finally {
+    await browser.close();
+  }
+}
+
 try {
-  await checkConnection();
+  if (process.argv.includes("--phone")) {
+    await checkPhoneJourney();
+  } else {
+    await checkConnection();
+  }
 } finally {
   // A failed assertion must also revoke this script's own synthetic session.
   if (cookies.get("scout-session") || cookies.get("__Host-scout-session")) {
