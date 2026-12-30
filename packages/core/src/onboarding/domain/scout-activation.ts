@@ -7,10 +7,14 @@ export interface ScoutAlerts {
   timezone: string;
   deliveryTime: string;
   weekday: string;
+  /** Absent on older scouts, which retain their original delivery schedule. */
+  immediateAlerts?: boolean;
   promptAlerts: boolean;
   quietHours?: { start: string; end: string };
   consent: boolean;
-  consentVersion: "opportunity-alerts-v1";
+  /** V1 used a checkbox, V2 confirmed a scheduled digest, and V3 also describes immediate delivery. */
+  consentVersion:
+    "opportunity-alerts-v1" | "opportunity-alerts-v2" | "opportunity-alerts-v3";
 }
 
 /** Owner-confirmed activation input; browser approval flags grant no authority. */

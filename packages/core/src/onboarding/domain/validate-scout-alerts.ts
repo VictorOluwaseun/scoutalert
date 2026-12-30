@@ -3,6 +3,18 @@ import { ActivationError, type ScoutAlerts } from "./scout-activation.js";
 /** Rejects contradictory subscriptions and invalid local schedules without inferring consent. */
 export function validateScoutAlerts(alerts: ScoutAlerts): void {
   if (
+    alerts.immediateAlerts &&
+    (alerts.frequency !== "daily" ||
+      alerts.promptAlerts ||
+      alerts.consentVersion !== "opportunity-alerts-v3")
+  ) {
+    throw new ActivationError(
+      "invalid_alerts",
+      "Immediate emails require daily delivery and replace strong-match alerts.",
+    );
+  }
+
+  if (
     alerts.frequency === "dashboard" &&
     (alerts.consent || alerts.promptAlerts)
   ) {

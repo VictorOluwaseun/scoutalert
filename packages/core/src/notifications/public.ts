@@ -11,12 +11,16 @@ export {
   EmailTemplates,
   type EmailContent,
   type OpportunityEmailInput,
+  type OpportunityEmailItem,
 } from "./application/ports/email-templates.js";
 
 export {
   OpportunityDeliveryRepository,
   DeliverOpportunityDigests,
+  deliveryWindows,
+  followUpDueAt,
   digestWindow,
+  immediateAlertsEnabled,
 } from "./application/opportunity-digest.js";
 export type {
   DigestCandidate,

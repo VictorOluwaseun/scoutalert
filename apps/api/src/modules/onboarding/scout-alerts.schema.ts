@@ -6,10 +6,15 @@ export const scoutAlertsSchema = z.strictObject({
   timezone: z.string().max(100),
   deliveryTime: z.string().max(5),
   weekday: z.string().max(10),
+  immediateAlerts: z.boolean().optional(),
   promptAlerts: z.boolean(),
   quietHours: z
     .strictObject({ start: z.string().max(5), end: z.string().max(5) })
     .optional(),
   consent: z.boolean(),
-  consentVersion: z.literal('opportunity-alerts-v1'),
+  consentVersion: z.enum([
+    'opportunity-alerts-v1',
+    'opportunity-alerts-v2',
+    'opportunity-alerts-v3',
+  ]),
 });

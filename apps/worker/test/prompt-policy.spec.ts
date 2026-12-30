@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { isPromptMatch, promptWindow } from "@repo/core/notifications";
+import {
+  deliveryWindows,
+  immediateAlertsEnabled,
+  isPromptMatch,
+  promptWindow,
+} from "@repo/core/notifications";
 import { assessPersonalFit, type OpportunityView } from "@repo/core/scouting";
-import type { ScoutAlerts } from "@repo/core/onboarding";
+import { validateScoutAlerts, type ScoutAlerts } from "@repo/core/onboarding";
 import { search, posting, analysis, fit } from "./fixtures/intelligence.js";
 
 const now = new Date("2026-10-01T12:00:00Z");
@@ -14,6 +19,43 @@ const alerts: ScoutAlerts = {
   promptAlerts: true,
   consentVersion: "opportunity-alerts-v1",
 };
+
+describe("immediate delivery", () => {
+  const daily: ScoutAlerts = {
+    ...alerts,
+    immediateAlerts: true,
+    promptAlerts: false,
+    consentVersion: "opportunity-alerts-v3",
+  };
+
+  it("delivers for confirmed daily scouts without changing previous subscriptions", () => {
+    expect(() => validateScoutAlerts(daily)).not.toThrow();
+    expect(immediateAlertsEnabled(daily)).toBe(true);
+    expect(immediateAlertsEnabled(alerts)).toBe(false);
+    expect(immediateAlertsEnabled({ ...daily, immediateAlerts: false })).toBe(
+      false,
+    );
+    expect(
+      immediateAlertsEnabled({
+        ...alerts,
+        promptAlerts: false,
+        consentVersion: "opportunity-alerts-v2",
+      }),
+    ).toBe(false);
+  });
+
+  it.each([
+    { frequency: "dashboard" },
+    { frequency: "weekly" },
+    { consent: false },
+    { promptAlerts: true },
+    { consentVersion: "opportunity-alerts-v2" },
+  ] as const)("rejects incompatible immediate settings %j", (patch) => {
+    const invalid = { ...daily, ...patch };
+    expect(immediateAlertsEnabled(invalid)).toBe(false);
+    expect(() => validateScoutAlerts(invalid)).toThrow();
+  });
+});
 
 /** Builds a supported but explicitly authorization-unconfirmed opportunity for policy evaluation. */
 const confirmed = {
@@ -37,6 +79,65 @@ function opportunity(): OpportunityView {
     },
   };
 }
+
+describe("one scheduled follow-up", () => {
+  const due = {
+    search: confirmed,
+    alerts: { ...alerts, deliveryTime: "08:00" },
+    opportunity: opportunity(),
+    followUpTo: "original",
+  };
+
+  it("uses only the scheduled digest, even when a prompt or immediate alert would qualify", () => {
+    const immediate = {
+      ...due,
+      alerts: {
+        ...due.alerts,
+        promptAlerts: false,
+        immediateAlerts: true,
+        consentVersion: "opportunity-alerts-v3" as const,
+      },
+    };
+    expect(deliveryWindows(immediate, now, true)).toEqual([]);
+    expect(deliveryWindows(immediate, now)).toEqual([
+      "digest:UTC:2026-10-01:08:00",
+    ]);
+    expect(deliveryWindows(due, now)).toEqual(deliveryWindows(immediate, now));
+    expect(deliveryWindows({ ...due, alerts }, now)).toEqual([]);
+    expect(
+      deliveryWindows(
+        { ...due, alerts: { ...due.alerts, consent: false } },
+        now,
+      ),
+    ).toEqual([]);
+    expect(
+      deliveryWindows(
+        { ...due, alerts: { ...due.alerts, frequency: "weekly" } },
+        now,
+      ),
+    ).toEqual([]);
+  });
+
+  it.each(["closed", "changed", "unresolved"] as const)(
+    "skips a %s posting",
+    (status) => {
+      const item = opportunity();
+      item.availability!.status = status;
+      expect(deliveryWindows({ ...due, opportunity: item }, now)).toEqual([]);
+    },
+  );
+
+  it("skips an expired deadline and stale web evidence", () => {
+    const item = opportunity();
+    item.availability!.validUntil = now.toISOString();
+    expect(deliveryWindows({ ...due, opportunity: item }, now)).toEqual([]);
+    const web = { ...opportunity(), requiresFreshSource: true };
+    web.availability!.checkedAt = new Date(
+      now.getTime() - 15 * 60_000,
+    ).toISOString();
+    expect(deliveryWindows({ ...due, opportunity: web }, now)).toEqual([]);
+  });
+});
 
 describe("prompt alert quality and local quiet hours", () => {
   it("requires confirmed authorization even when the user accepts unknown eligibility for review", () => {
