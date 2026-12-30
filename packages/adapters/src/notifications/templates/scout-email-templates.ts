@@ -37,7 +37,7 @@ export class ScoutEmailTemplates extends EmailTemplates {
     const security =
       "Keep this code to yourself. If you did not request it, you can safely ignore this email.";
     const consent =
-      "Verifying your account does not subscribe you to opportunity alerts.";
+      "Signing in alone does not subscribe you to opportunity alerts. Starting a scout turns on the alerts shown during setup.";
     return {
       subject,
       text: `Your ScoutAlert code is ${input.code}.\n\n${expiry}. It can only be used in the browser that requested it. Use the latest code if you requested another.\n\n${security}\n\n${consent}`,
@@ -60,32 +60,46 @@ export class ScoutEmailTemplates extends EmailTemplates {
     };
   }
 
-  /** Shares one evidence layout across daily/weekly digests and prompt alerts without adding claims or changing eligibility. */
+  /** Shares evidence and uncertainty labels across immediate matches, scheduled digests and strong-match alerts. */
   opportunities(input: OpportunityEmailInput): EmailContent {
     const count = input.opportunities.length;
     const noun = count === 1 ? "opportunity" : "opportunities";
     const prompt = input.kind === "prompt";
-    const subject = prompt
-      ? `ScoutAlert: ${count === 1 ? "a strong match" : `${count} strong matches`} with supported details`
-      : `ScoutAlert: ${count} ${noun} to review`;
+    const immediate = input.kind === "immediate";
+    const remindersOnly =
+      count > 0 && input.opportunities.every((item) => item.followUp);
+    const subject = remindersOnly
+      ? `ScoutAlert: Reminder for ${count} ${noun}`
+      : prompt
+        ? `ScoutAlert: ${count === 1 ? "a strong match" : `${count} strong matches`} with supported details`
+        : `ScoutAlert: ${count} ${immediate ? "new " : ""}${noun} to review`;
     const title = prompt
       ? count === 1
         ? "A closer match to your brief."
         : "Closer matches to your brief."
       : `${count} ${noun} worth a look.`;
-    const introduction = prompt
-      ? "Your scout found a match with supported details for your brief. Review the evidence and the original posting before taking your next step."
-      : "Here’s what your scouts found for your confirmed briefs. Start with the reasons each opportunity was found and what still needs checking.";
+    const introduction = remindersOnly
+      ? "In case you missed it, here’s a final look at the work we shared earlier. Check the original posting before you apply."
+      : prompt
+        ? "Your scout found a match with supported details for your brief. Review the evidence and the original posting before taking your next step."
+        : "Here’s what your scouts found for your confirmed briefs. Start with the reasons each opportunity was found and what still needs checking.";
     const assessment =
       "AI assessments interpret source evidence and your brief; they do not independently verify employer claims.";
     const preferences =
-      "You received this email because you enabled opportunity alerts. Change the frequency or turn emails off in your scout’s alert settings.";
-    const entries = input.opportunities.map(opportunityEmailEntry);
+      "Your scout is set to email you about new matches. Change the frequency or turn emails off in your scout’s alert settings.";
+    const items = input.opportunities.map((item) =>
+      item.followUp ? { ...item, title: `Reminder · ${item.title}` } : item,
+    );
+    const entries = items.map(opportunityEmailEntry);
     const layout = (contents: string): string =>
       emailLayout({
         subject,
         preview: `${count} ${noun} for your scouts, with reasons, source links and details to check.`,
-        category: prompt ? "Prompt match alert" : "Opportunity digest",
+        category: prompt
+          ? "Prompt match alert"
+          : immediate
+            ? "New matches"
+            : "Opportunity digest",
         body: `${emailHeading(title)}<p class="email-muted" style="margin:0;font-size:16px;line-height:25px;color:${emailColors.muted};">${introduction}</p>
           ${emailButton("Review opportunities", this.dashboardUrl)}
           ${contents}
@@ -96,7 +110,7 @@ export class ScoutEmailTemplates extends EmailTemplates {
     const compact = Buffer.byteLength(fullHtml, "utf8") > 90_000;
     const html = compact
       ? layout(
-          `<p class="email-muted" style="margin:24px 0 0;font-size:14px;line-height:23px;color:${emailColors.muted};">This digest has a lot of detail. All ${count} ${noun} are listed below; open ScoutAlert for the full reasons, uncertainties and source evidence.</p>${input.opportunities.map(compactOpportunityEmailEntry).join("")}`,
+          `<p class="email-muted" style="margin:24px 0 0;font-size:14px;line-height:23px;color:${emailColors.muted};">This digest has a lot of detail. All ${count} ${noun} are listed below. Open ScoutAlert for the full reasons, uncertainties and source evidence.</p>${items.map(compactOpportunityEmailEntry).join("")}`,
         )
       : fullHtml;
     return {

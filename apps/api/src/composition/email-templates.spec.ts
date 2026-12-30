@@ -37,7 +37,7 @@ describe('ScoutAlert email presentation', () => {
     expect(message.html).not.toContain('<a ');
   });
 
-  it.each(['digest', 'prompt'] as const)(
+  it.each(['digest', 'prompt', 'immediate'] as const)(
     'preserves reasons, uncertainties and source links in both %s alternatives',
     (kind) => {
       const message = templates.opportunities({
@@ -57,11 +57,27 @@ describe('ScoutAlert email presentation', () => {
       );
       expect(message.text).toContain(opportunity.url);
       expect(message.subject).toContain(
-        kind === 'prompt' ? 'a strong match' : '1 opportunity',
+        kind === 'prompt'
+          ? 'a strong match'
+          : kind === 'immediate'
+            ? '1 new opportunity'
+            : '1 opportunity',
       );
       expect(message.subject).not.toContain('1 opportunities');
     },
   );
+
+  it('labels a reminder-only email without presenting it as a new match', () => {
+    const message = templates.opportunities({
+      kind: 'digest',
+      opportunities: [{ ...opportunity, followUp: true }],
+    });
+    expect(message.subject).toBe('ScoutAlert: Reminder for 1 opportunity');
+    for (const body of [message.html, message.text]) {
+      expect(body).toContain('Reminder · Remote design project');
+      expect(body).toContain('final look');
+    }
+  });
 
   it('escapes untrusted titles, scout names, locations and evidence instead of interpreting HTML', () => {
     const hostile = '<img src=x onerror="alert(1)"> & \'quoted\'';
@@ -184,6 +200,7 @@ describe('ScoutAlert email presentation', () => {
       ...opportunity,
       id: String(index),
       title: `Listing ${index + 1}`,
+      followUp: index === 19 ? (true as const) : undefined,
       reasons: [longReason],
     }));
     const message = templates.opportunities({ kind: 'digest', opportunities });
@@ -192,6 +209,10 @@ describe('ScoutAlert email presentation', () => {
     expect(message.html).toContain('1 detail still to confirm');
     expect(message.html).toContain('Manage alerts');
     expect(message.text).toContain(longReason);
+    for (const body of [message.html, message.text]) {
+      expect(body).toContain('Reminder · Listing 20');
+      expect(body).not.toContain('Reminder · Listing 1');
+    }
     for (const item of opportunities) {
       expect(message.html).toContain(item.title);
       expect(message.text).toContain(item.title);

@@ -7,10 +7,13 @@ export interface EmailContent {
   readonly html: string;
 }
 
+/** A reminder can share a digest with new matches without changing the posting itself. */
+export type OpportunityEmailItem = OpportunityView & { followUp?: true };
+
 /** Presentation input contains only opportunities already reserved and rechecked for this recipient. */
 export interface OpportunityEmailInput {
-  readonly kind: "digest" | "prompt";
-  readonly opportunities: readonly OpportunityView[];
+  readonly kind: "digest" | "prompt" | "immediate";
+  readonly opportunities: readonly OpportunityEmailItem[];
 }
 
 /** Inward presentation port keeps email markup, branding and public URLs out of application use cases. */
