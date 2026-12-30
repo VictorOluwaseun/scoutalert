@@ -91,6 +91,25 @@ describe.skipIf(!enabled)(
       await env?.teardown();
     });
 
+    /** Runs only the mail activity for an isolated workflow and exposes its owner argument to the test. */
+    async function serveMatchAlerts(
+      until: Promise<unknown>,
+      recipients: string[] = [],
+    ) {
+      const delivery = await Worker.create({
+        connection: env.nativeConnection,
+        namespace,
+        taskQueue: "scout-delivery-v1",
+        activities: {
+          deliverDigests: async (ownerId: string) => {
+            recipients.push(ownerId);
+            return 0;
+          },
+        },
+      });
+      await delivery.runUntil(until);
+    }
+
     it("admits a timed-out search after reconnection and collapses repeated admissions of the recovery", async () => {
       const runId = randomUUID();
       const request = {
@@ -145,6 +164,7 @@ describe.skipIf(!enabled)(
       await Promise.all([
         workflows.runUntil(result),
         matching.runUntil(result),
+        serveMatchAlerts(result),
       ]);
       expect(received).toEqual([resumed]);
     }, 30_000);
@@ -341,7 +361,7 @@ describe.skipIf(!enabled)(
             );
             const smtp = createSmtpClient({
               host: "127.0.0.1",
-              port: 1025,
+              port: Number(process.env.MAILPIT_SMTP_PORT ?? 1025),
               secure: false,
             });
             const delivery = new DeliverOpportunityDigests(
@@ -424,7 +444,10 @@ describe.skipIf(!enabled)(
                 Worker.create({
                   ...connection,
                   taskQueue: "scout-delivery-v1",
-                  activities: { deliverDigests: () => delivery.execute(clock) },
+                  activities: {
+                    deliverDigests: (ownerId?: string) =>
+                      delivery.execute(clock, ownerId),
+                  },
                 }),
               ]);
               const checks = (async () => {
@@ -576,6 +599,7 @@ describe.skipIf(!enabled)(
       await Promise.all([
         matching.runUntil(handle.result()),
         restarted.runUntil(handle.result()),
+        serveMatchAlerts(handle.result()),
       ]);
       expect(attempts).toBe(2);
       await expect(
@@ -591,8 +615,10 @@ describe.skipIf(!enabled)(
       await Worker.runReplayHistory({ workflowsPath }, history, workflowId);
     }, 30_000);
 
-    it("advances completed intelligence steps without a source-wait timer and replays the patched history", async () => {
+    it("checks delivery once for the matching owner without waiting for a timer and replays the patched history", async () => {
       let attempts = 0;
+      const ownerId = randomUUID();
+      const recipients: string[] = [];
       const workflow = await Worker.create({
         connection: env.nativeConnection,
         namespace,
@@ -614,7 +640,7 @@ describe.skipIf(!enabled)(
         args: [
           {
             scoutId: randomUUID(),
-            ownerId: randomUUID(),
+            ownerId,
             version: 1,
             runId: randomUUID(),
           },
@@ -623,9 +649,11 @@ describe.skipIf(!enabled)(
       await Promise.all([
         workflow.runUntil(handle.result()),
         matching.runUntil(handle.result()),
+        serveMatchAlerts(handle.result(), recipients),
       ]);
       const history = await handle.fetchHistory();
       expect(attempts).toBe(3);
+      expect(recipients).toEqual([ownerId]);
       expect(
         history.events?.some((event) => event.timerStartedEventAttributes),
       ).toBe(false);
@@ -799,6 +827,7 @@ describe.skipIf(!enabled)(
       await Promise.all([
         workflow.runUntil(complete),
         matching.runUntil(complete),
+        serveMatchAlerts(complete),
       ]);
       const elapsedMs = Math.round(performance.now() - started);
       await writeFile(

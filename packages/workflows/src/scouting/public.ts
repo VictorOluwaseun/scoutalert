@@ -92,6 +92,18 @@ async function discoverPublicWeb(input: ScoutRunInput): Promise<void> {
   }
 }
 
+/** Dispatches on the mail queue after publication. Maintenance recovers unsent matches if the queue is down. */
+async function notifyAfterMatching(ownerId: string): Promise<void> {
+  try {
+    await notifications.deliverDigests(ownerId);
+  } catch (error) {
+    if (isCancellation(error)) {
+      throw error;
+    }
+    // A delivery outage must not turn an already completed search into a failed run.
+  }
+}
+
 /** Finite run bounds history and source waiting; retry/replay always retains its logical business identity. */
 export async function scoutWorkflow(input: ScoutRunInput): Promise<void> {
   try {
@@ -106,6 +118,10 @@ export async function scoutWorkflow(input: ScoutRunInput): Promise<void> {
 
     for (let attempt = 0; attempt < maximum; attempt++) {
       const result = await discovery.scout(input);
+
+      if (result === "done" && patched("immediate-match-delivery-v1")) {
+        return notifyAfterMatching(input.ownerId);
+      }
 
       if (result === "done") {
         return;

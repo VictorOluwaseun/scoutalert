@@ -90,8 +90,8 @@ export class ScoutingActivityHost {
     return this.research.execute();
   }
 
-  /** Evaluates current schedule and consent through the shared delivery use case. */
-  deliverDigests() {
-    return this.delivery.execute(new Date());
+  /** Owner-scoped calls follow matching. Unscoped maintenance checks every due delivery mode. */
+  deliverDigests(ownerId?: string) {
+    return this.delivery.execute(new Date(), ownerId);
   }
 }

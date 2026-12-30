@@ -30,6 +30,6 @@ export interface ScoutingActivities {
   reconcile(epoch: string): Promise<number>;
   /** Checks a finite batch of public posting revisions with durable shared leases. */
   researchAvailability(): Promise<number>;
-  /** Submits due recipient digests through the durable delivery ledger. */
-  deliverDigests(): Promise<number>;
+  /** With an owner, checks new matches immediately. Without one, runs scheduled delivery and recovery. */
+  deliverDigests(ownerId?: string): Promise<number>;
 }
