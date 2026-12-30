@@ -16,6 +16,7 @@ import {
   type ScoutRunRequest,
 } from "@repo/core/scouting";
 import type { ScoutAlertDatabase } from "../../database/types/database.js";
+import { currentDiscoveryAdmission } from "../../scouting/persistence/current-discovery-admission.js";
 import {
   estimateIntelligenceCost,
   intelligenceAttemptReserveMicrousd,
@@ -62,22 +63,26 @@ export class PostgresLeadReviewRepository extends LeadReviewRepository {
       round: number;
       searching: boolean;
       guided: boolean;
-    }>`SELECT (SELECT count(*)::int FROM web_discovery_decisions WHERE case_id=c.id) AS round,c.status='searching' AS searching,c.plan->>'policy'='public-intent-v3' AS guided FROM web_discovery_cases c WHERE c.id=${request.runId}::uuid`.execute(
-      tx,
-    );
+      window: string;
+    }>`SELECT (SELECT count(*)::int FROM web_discovery_decisions WHERE case_id=c.id) AS round,c.status='searching' AS searching,c.plan->>'policy'='public-intent-v3' AS guided,
+      c.deadline::text AS window
+      FROM web_discovery_cases c WHERE c.id=${request.runId}::uuid`.execute(tx);
     const current = state.rows[0]!;
     const sourceOnly = current.searching || current.guided;
     const known = await sql<{
       round: number;
       source_only: boolean;
       configuration: string;
-    }>`SELECT round,source_only,configuration FROM web_lead_review_cases WHERE case_id=${request.runId}::uuid`.execute(
+      search_window: boolean;
+      deadline: string;
+    }>`SELECT round,source_only,configuration,deadline=${current.window}::timestamptz AS search_window,deadline::text FROM web_lead_review_cases WHERE case_id=${request.runId}::uuid`.execute(
       tx,
     );
     if (
       known.rows[0] &&
       known.rows[0].round === current.round &&
       known.rows[0].configuration === configuration &&
+      known.rows[0].search_window === current.searching &&
       known.rows[0].source_only === sourceOnly
     ) {
       return;
@@ -104,7 +109,15 @@ export class PostgresLeadReviewRepository extends LeadReviewRepository {
         await this.accept(tx, record.key, record.input, directory);
       }
     }
-    await sql`INSERT INTO web_lead_review_cases(case_id,configuration,keys,round,source_only,deadline) VALUES(${request.runId}::uuid,${configuration},${records.map((record) => record.key)}::text[],${current.round},${sourceOnly},CASE WHEN ${current.searching} THEN (SELECT deadline FROM web_discovery_cases WHERE id=${request.runId}::uuid) ELSE now()+interval '180 seconds' END) ON CONFLICT(case_id) DO UPDATE SET configuration=excluded.configuration,keys=excluded.keys,round=excluded.round,source_only=excluded.source_only,deadline=CASE WHEN web_lead_review_cases.source_only AND NOT excluded.source_only THEN excluded.deadline ELSE web_lead_review_cases.deadline END,status='pending',reason=NULL`.execute(
+    // Searching rounds share the case deadline. Start the final review clock once,
+    // including when a guided case stays source-only across the handoff.
+    const prior = known.rows[0];
+    const deadline = current.searching
+      ? sql`${current.window}::timestamptz`
+      : prior && !prior.search_window && prior.source_only === sourceOnly
+        ? sql`${prior.deadline}::timestamptz`
+        : sql`now()+interval '180 seconds'`;
+    await sql`INSERT INTO web_lead_review_cases(case_id,configuration,keys,round,source_only,deadline) VALUES(${request.runId}::uuid,${configuration},${records.map((record) => record.key)}::text[],${current.round},${sourceOnly},${deadline}) ON CONFLICT(case_id) DO UPDATE SET configuration=excluded.configuration,keys=excluded.keys,round=excluded.round,source_only=excluded.source_only,deadline=excluded.deadline,status='pending',reason=NULL`.execute(
       tx,
     );
   }
@@ -117,7 +130,8 @@ export class PostgresLeadReviewRepository extends LeadReviewRepository {
     return this.db.transaction().execute(async (tx) => {
       await lockWebSources(tx);
       const current =
-        await sql`SELECT s.id FROM scouts s JOIN web_discovery_cases c ON c.scout_id=s.id AND c.owner_id=s.owner_id AND c.scout_version=s.version WHERE c.id=${request.runId}::uuid AND s.id=${request.scoutId}::uuid AND s.owner_id=${request.ownerId}::uuid AND s.version=${request.version} AND s.status='active' AND (c.status IN ('completed','partial','deferred') OR (c.status='searching' AND c.plan->>'policy'='public-intent-v3' AND c.deadline>now())) AND NOT EXISTS(SELECT 1 FROM web_discovery_cases newer WHERE newer.scout_id=c.scout_id AND newer.owner_id=c.owner_id AND newer.started_at>c.started_at) FOR UPDATE OF s`.execute(
+        await sql`SELECT s.id FROM scouts s JOIN web_discovery_cases c ON c.scout_id=s.id AND c.owner_id=s.owner_id AND c.scout_version=s.version WHERE c.id=${request.runId}::uuid AND s.id=${request.scoutId}::uuid AND s.owner_id=${request.ownerId}::uuid AND s.version=${request.version} AND s.status='active' AND ${currentDiscoveryAdmission(request)}
+          AND (c.status IN ('completed','partial','deferred') OR (c.status='searching' AND c.plan->>'policy'='public-intent-v3' AND c.deadline>now())) AND NOT EXISTS(SELECT 1 FROM web_discovery_cases newer WHERE newer.scout_id=c.scout_id AND newer.owner_id=c.owner_id AND newer.started_at>c.started_at) FOR UPDATE OF s`.execute(
           tx,
         );
       if (!current.rows.length) {

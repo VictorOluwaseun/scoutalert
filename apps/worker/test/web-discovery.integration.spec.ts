@@ -1289,6 +1289,57 @@ describe.skipIf(!enabled)(
       return { request, id, document };
     }
 
+    it("closes an interrupted guided search and reviews its last capture within one fresh final window", async () => {
+      const { request, id, document } = await reviewFixture();
+      await sql`UPDATE web_discovery_cases SET status='searching', finished_at=NULL, plan=jsonb_set(plan,'{policy}','"public-intent-v3"'), deadline=now()+interval '30 seconds' WHERE id=${request.runId}::uuid`.execute(
+        db,
+      );
+      await sql`UPDATE web_discovery_leads SET content_status='unfetched',document=NULL WHERE id=${id}`.execute(
+        db,
+      );
+      const review = new PostgresLeadReviewRepository(db, 100, 10_000_000);
+      expect(await review.claim(request, "window-fixture")).toEqual({
+        status: "done",
+      });
+      await sql`UPDATE web_discovery_leads SET content_status='fetched',document=${JSON.stringify(document)}::jsonb WHERE id=${id}`.execute(
+        db,
+      );
+      await records.endWindow({ ...request, dispatchGeneration: 1 });
+      const window = () =>
+        sql<{
+          status: string;
+          accepted: boolean;
+          until: string;
+          finished: string;
+        }>`SELECT c.status, r.deadline>c.deadline AS accepted,r.deadline::text AS until,c.finished_at::text AS finished FROM web_discovery_cases c JOIN web_lead_review_cases r ON r.case_id=c.id WHERE c.id=${request.runId}::uuid`.execute(
+          db,
+        );
+      expect((await window()).rows[0]?.status).toBe("searching");
+      await records.endWindow(request);
+      expect(
+        await review.claim(
+          { ...request, dispatchGeneration: 1 },
+          "window-fixture",
+        ),
+      ).toEqual({ status: "done" });
+      const claim = await review.claim(request, "window-fixture");
+      if (claim.status !== "claimed") {
+        throw new Error("expected_final_source_review");
+      }
+      const terminal = (await window()).rows[0];
+      expect(terminal).toMatchObject({ status: "deferred", accepted: true });
+      await records.endWindow(request);
+      await review.claim(request, "window-fixture");
+      expect((await window()).rows[0]).toEqual(terminal);
+      await review.complete(claim.token, {
+        reviews: claim.inputs.map((input) => ({
+          id: input.id,
+          review: demandReview(input),
+        })),
+        usage: reviewUsage,
+      });
+    });
+
     it("hands differently worded reviewed discoveries to private assessment only for the current owning scout", async () => {
       const { request, id, document } = await reviewFixture();
       const search = { ...brief, target: "UX interaction specialist" };

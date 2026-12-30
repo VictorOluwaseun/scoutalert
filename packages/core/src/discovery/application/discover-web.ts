@@ -22,6 +22,11 @@ export class DiscoverWeb {
     private readonly reviews?: ReviewDiscoveryLeads,
   ) {}
 
+  /** Hands a bounded search to final source review, even when the workflow's clock ended the search first. */
+  endWindow(request: ScoutRunRequest): Promise<void> {
+    return this.records.endWindow(request);
+  }
+
   /** Reuses public work, rejects superseded revisions and never refunds an uncertain external attempt. */
   async execute(
     request: ScoutRunRequest,

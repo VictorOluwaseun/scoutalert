@@ -107,6 +107,18 @@ export class PostgresWebDiscoveryRepository extends WebDiscoveryRepository {
     plan: DiscoveryPlan,
     capability: SearchCapability | null,
   ): Promise<void> {
+    // Most activities continue an identical frozen case. Its subsequent claim
+    // still locks and validates the active scout and current dispatch.
+    const frozen =
+      await sql`SELECT 1 FROM web_discovery_cases WHERE id=${request.runId}::uuid
+      AND scout_id=${request.scoutId}::uuid AND owner_id=${request.ownerId}::uuid AND scout_version=${request.version}
+      AND dispatch_generation=${request.dispatchGeneration ?? 0}
+      AND capability IS NOT DISTINCT FROM ${capability ? JSON.stringify(capability) : null}::jsonb`.execute(
+        this.db,
+      );
+    if (frozen.rows.length) {
+      return;
+    }
     await this.db.transaction().execute(async (tx) => {
       if (!(await this.current(tx, request))) {
         return;
@@ -176,6 +188,18 @@ export class PostgresWebDiscoveryRepository extends WebDiscoveryRepository {
         );
       }
     });
+  }
+
+  /** Marks only this dispatch's still-open search as deferred; final-review retries preserve its original end time. */
+  async endWindow(request: ScoutRunRequest): Promise<void> {
+    await sql`UPDATE web_discovery_cases c SET status='deferred',
+      reason=CASE WHEN c.deadline<=now() THEN 'deadline_reached' ELSE 'bounded_search_window' END, finished_at=now()
+      FROM scouts s WHERE c.id=${request.runId}::uuid AND c.status='searching'
+      AND c.scout_id=s.id AND c.owner_id=s.owner_id AND c.scout_version=s.version AND s.status='active'
+      AND s.id=${request.scoutId}::uuid AND s.owner_id=${request.ownerId}::uuid AND s.version=${request.version}
+      AND c.dispatch_generation=${request.dispatchGeneration ?? 0} AND ${currentDiscoveryAdmission(request)}`.execute(
+      this.db,
+    );
   }
 
   /** Applies one reusable result or reserves one new operation; every retry retains the same case and shared operation keys. */
@@ -391,7 +415,7 @@ export class PostgresWebDiscoveryRepository extends WebDiscoveryRepository {
       status='searching',reason=NULL,finished_at=NULL,deadline=now()+make_interval(secs=>(plan->>'deadlineSeconds')::integer)
       WHERE id=${request.runId}::uuid AND owner_id=${request.ownerId}::uuid AND dispatch_generation<${request.dispatchGeneration}
         AND capability=${JSON.stringify(capability)}::jsonb
-        AND (status='searching' OR (status='deferred' AND reason='deadline_reached'))`.execute(
+        AND (status='searching' OR (status='deferred' AND reason IN ('deadline_reached','bounded_search_window')))`.execute(
       tx,
     );
   }

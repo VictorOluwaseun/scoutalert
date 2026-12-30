@@ -199,6 +199,8 @@ export abstract class WebDiscoveryRepository {
     plan: DiscoveryPlan,
     capability: SearchCapability | null,
   ): Promise<void>;
+  /** Ends an unfinished retrieval phase for the current dispatch without reserving another operation. */
+  abstract endWindow(request: ScoutRunRequest): Promise<void>;
   /** Applies reusable results before admitting at most one paid or network operation under durable limits. */
   abstract claim(
     request: ScoutRunRequest,

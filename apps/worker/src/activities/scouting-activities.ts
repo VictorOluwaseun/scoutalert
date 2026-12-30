@@ -37,6 +37,7 @@ export class ScoutingActivityHost {
 
   /** Shares public demand classification and source extraction before private fit assessment. */
   async reviewDiscoveryLeads(input: ScoutRunRequest) {
+    await this.web.endWindow(input);
     const result = await this.leadReviews.execute(input);
     if (result === "done") {
       await this.learning?.execute(input);
