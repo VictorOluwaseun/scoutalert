@@ -44,6 +44,7 @@ export class PostgresSocialDiscoveryRepository extends SocialDiscoveryRepository
     intent: SocialIntent,
     policy: string,
     query: string | null,
+    queryPolicy = policy,
   ): Promise<void> {
     await this.db.transaction().execute(async (tx) => {
       await lockWebSources(tx);
@@ -63,8 +64,8 @@ export class PostgresSocialDiscoveryRepository extends SocialDiscoveryRepository
       if (!query) {
         return;
       }
-      const key = discoveryKey([policy, query]);
-      await sql`INSERT INTO x_search_queries(id,query,policy) VALUES(${key},${query},${policy}) ON CONFLICT DO NOTHING`.execute(
+      const key = discoveryKey([queryPolicy, query]);
+      await sql`INSERT INTO x_search_queries(id,query,policy) VALUES(${key},${query},${queryPolicy}) ON CONFLICT DO NOTHING`.execute(
         tx,
       );
       await sql`INSERT INTO x_search_interests(query_id,scout_id,owner_id,scout_version) VALUES(${key},${intent.scoutId}::uuid,${intent.ownerId}::uuid,${intent.version})`.execute(

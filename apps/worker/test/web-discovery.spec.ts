@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { planDiscovery } from "@repo/core/discovery";
+import {
+  normalizeReasoning,
+  planDiscovery,
+  socialQuery,
+  validReasoning,
+} from "@repo/core/discovery";
 import type { SearchDraft } from "@repo/core/onboarding";
 import {
   SerperSearchProvider,
@@ -60,11 +65,49 @@ describe("public discovery boundaries", () => {
   it.each([
     "person@example.com",
     "https://private.example/brief",
+    "company.example/UI/UX",
+    "team.UI/UX",
+    "/UI/UX",
+    "UI/UX/private",
+    "UI/UX@example.org",
+    "UI/UX\nprivate",
+    "design/private",
     "123456789",
     "designer\nprivate information",
   ])("rejects unsafe query intent %s", (target) => {
-    expect(planDiscovery({ ...brief, target }, 1, 4).queries).toEqual([]);
+    const search = { ...brief, target };
+    expect(planDiscovery(search, 1, 4).queries).toEqual([]);
+    expect(socialQuery(search)).toBeNull();
   });
+  it.each([
+    [
+      "Remote Product design (UI/UX) roles",
+      "Product design UI UX",
+      "remote product design ui ux roles",
+    ],
+    ["ux / ui designer", "ux ui designer", "ux ui designer"],
+    ["UI/UX jobs", "UI UX", "ui ux jobs"],
+  ])(
+    "uses both design disciplines in web, social and model-planned searches for %s",
+    (target, words, socialWords) => {
+      const search = { ...brief, target };
+      const plan = planDiscovery(search, 1, 4, undefined, true);
+      expect(plan.blockedReason).toBeNull();
+      expect(plan.queries[0]?.query).toBe(`${words} remote jobs`);
+      expect(plan.exploration?.target).toBe(words);
+      expect(socialQuery(search)).toContain(`"${socialWords}"`);
+      const input = {
+        kind: "strategy",
+        intent: { target: words, category: "employment", remote: true },
+      } as const;
+      const model = normalizeReasoning(input, {
+        kind: "strategy",
+        strategy: { targets: [target], explanation: "Use the confirmed role." },
+      });
+      expect(validReasoning(input, model)).toBe(true);
+      expect(search.target).toBe(target);
+    },
+  );
   it("looks for service demand without changing hard requirements", () => {
     expect(
       planDiscovery({ ...brief, category: "services" }, 1, 4)

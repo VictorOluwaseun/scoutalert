@@ -143,7 +143,10 @@ describe.skipIf(!enabled)("native X durable discovery", () => {
   });
 
   /** Activates an isolated verified synthetic account through the same onboarding transaction used by the API. */
-  async function scout(target = brief.target): Promise<SocialIntent> {
+  async function scout(
+    target = brief.target,
+    buildQuery: typeof socialQuery = socialQuery,
+  ): Promise<SocialIntent> {
     const search = { ...brief, target };
     const ownerId = randomUUID();
     await db
@@ -174,10 +177,52 @@ describe.skipIf(!enabled)("native X durable discovery", () => {
       },
     });
     const intent = { scoutId: saved.id, ownerId, version: 1, search };
-    await records.subscribe(intent, policy, socialQuery(search));
+    await records.subscribe(intent, policy, buildQuery(search));
     await sql`UPDATE outbox_events SET published_at=now()`.execute(db);
     return intent;
   }
+
+  it("replans a previously blocked UI/UX scout and keeps an existing shared query cursor", async () => {
+    const original = await scout();
+    const design = await scout("UI/UX designer", () => null);
+    const existing = await db
+      .selectFrom("x_search_queries")
+      .select(["id", "next_check_at"])
+      .executeTakeFirstOrThrow();
+    const revision = "x-public-demand-v2";
+    const intents = await records.intents(revision);
+    expect(intents).toHaveLength(2);
+    for (const intent of intents) {
+      await records.subscribe(
+        intent,
+        revision,
+        socialQuery(intent.search),
+        policy,
+      );
+    }
+    expect(await records.intents(revision)).toEqual([]);
+    expect(
+      await db
+        .selectFrom("x_search_interests")
+        .select("query_id")
+        .where("scout_id", "=", original.scoutId)
+        .executeTakeFirst(),
+    ).toEqual({ query_id: existing.id });
+    expect(
+      await db
+        .selectFrom("x_search_queries")
+        .select(["id", "next_check_at"])
+        .where("id", "=", existing.id)
+        .executeTakeFirst(),
+    ).toEqual(existing);
+    const subscription = await db
+      .selectFrom("x_search_interests as i")
+      .innerJoin("x_search_queries as q", "q.id", "i.query_id")
+      .select("q.query")
+      .where("i.scout_id", "=", design.scoutId)
+      .executeTakeFirstOrThrow();
+    expect(subscription.query).toContain('"ui ux designer"');
+  });
 
   /** Narrows an admission for tests that need to complete or fail its exact lease. */
   async function claim(): Promise<Extract<SocialClaim, { status: "claimed" }>> {

@@ -1,5 +1,6 @@
 import type { AnalysisUsage, ScoutRunRequest } from "../../scouting/public.js";
 import type { DiscoveryDecision } from "./contracts.js";
+import { designJobTerms, normalizeDesignRole } from "./public-search-target.js";
 
 /** Public search intent only; confirmed private constraints remain exclusively in personal matching. */
 export interface PublicScoutIntent {
@@ -125,29 +126,36 @@ export function validReasoning(
   );
 }
 
-/** Removes a redundant model-added remote qualifier only when that public preference is already explicit; search templates reapply it. */
+/** Canonicalizes design role notation and removes a redundant remote qualifier only when the confirmed preference already supplies it. */
 export function normalizeReasoning(
   input: DiscoveryReasoningInput,
   output: DiscoveryReasoningOutput,
 ): DiscoveryReasoningOutput {
-  if (
-    input.kind !== "strategy" ||
-    output.kind !== "strategy" ||
-    !input.intent.remote ||
-    /\bremote\b/iu.test(input.intent.target)
-  ) {
+  if (input.kind !== "strategy" || output.kind !== "strategy") {
     return output;
   }
+  const removeRemote =
+    input.intent.remote && !/\bremote\b/iu.test(input.intent.target);
   return {
     ...output,
     strategy: {
       ...output.strategy,
-      targets: output.strategy.targets.map((target) =>
-        target
-          .replace(/\bremote\b/giu, "")
-          .replace(/\s+/gu, " ")
-          .trim(),
-      ),
+      targets: output.strategy.targets.map((target) => {
+        if (/[\r\n]/u.test(target)) {
+          return target;
+        }
+        const normalized = normalizeDesignRole(target);
+        const role =
+          input.intent.category === "employment"
+            ? designJobTerms(normalized, removeRemote)
+            : normalized;
+        return removeRemote
+          ? role
+              .replace(/\bremote\b/giu, "")
+              .replace(/\s+/gu, " ")
+              .trim()
+          : role;
+      }),
     },
   };
 }

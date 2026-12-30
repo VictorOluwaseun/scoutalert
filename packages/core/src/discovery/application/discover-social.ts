@@ -22,9 +22,14 @@ export class DiscoverSocial {
     if (!this.provider) {
       return "done";
     }
-    const policy = "x-public-demand-v1";
-    for (const intent of await this.records.intents(policy)) {
-      await this.records.subscribe(intent, policy, socialQuery(intent.search));
+    const planPolicy = "x-public-demand-v2";
+    for (const intent of await this.records.intents(planPolicy)) {
+      await this.records.subscribe(
+        intent,
+        planPolicy,
+        socialQuery(intent.search),
+        "x-public-demand-v1",
+      );
     }
     const claim = await this.records.claim(this.limits);
     if (claim.status !== "claimed") {

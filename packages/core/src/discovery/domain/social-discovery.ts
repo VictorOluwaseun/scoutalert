@@ -1,5 +1,6 @@
 import type { SearchDraft } from "../../onboarding/domain/search-draft.js";
 import type { SourceDocumentResult } from "./contracts.js";
+import { publicSearchTarget } from "./public-search-target.js";
 
 /** Public post identity is independent of search query, account and private fit. */
 export interface NativePost {
@@ -89,11 +90,12 @@ export type SocialClaim =
 export abstract class SocialDiscoveryRepository {
   /** Returns a bounded fair batch of active scouts needing the current query policy. */
   abstract intents(policy: string): Promise<SocialIntent[]>;
-  /** Rechecks ownership and revision; a null query records unsupported public intent without retry loops. */
+  /** Rechecks ownership and planning revision. A stable query policy preserves shared cursors when target validation changes. */
   abstract subscribe(
     intent: SocialIntent,
     policy: string,
     query: string | null,
+    queryPolicy?: string,
   ): Promise<void>;
   /** Admits one shared operation under a retained daily ledger and provider-wide backoff. */
   abstract claim(limits: SocialLimits): Promise<SocialClaim>;
@@ -113,21 +115,10 @@ export abstract class SocialDiscoveryRepository {
 
 /** Uses only the confirmed public target; private residence, background and mandatory constraints stay in private matching. */
 export function socialQuery(search: SearchDraft): string | null {
-  const target = search.target.trim().replace(/\s+/gu, " ");
-  if (
-    !target ||
-    target.length > 160 ||
-    /[@/:]|\d{6,}|[\r\n]/u.test(search.target)
-  ) {
-    return null;
-  }
-  const words = target
-    .replace(/[^\p{L}\p{N} +#.-]/gu, " ")
-    .trim()
-    .toLowerCase();
-  if (!/[\p{L}\p{N}]/u.test(words)) {
+  const target = publicSearchTarget(search.target);
+  if (!target) {
     return null;
   }
   // Keep arrangement and location out of retrieval: an otherwise useful post may omit both.
-  return `"${words}" (hiring OR "looking for" OR "need a" OR "need an" OR seeking OR "paid project") -is:retweet`;
+  return `"${target.toLowerCase()}" (hiring OR "looking for" OR "need a" OR "need an" OR seeking OR "paid project") -is:retweet`;
 }

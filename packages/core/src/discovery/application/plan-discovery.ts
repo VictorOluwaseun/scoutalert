@@ -1,5 +1,9 @@
 import type { SearchDraft } from "../../onboarding/domain/search-draft.js";
 import {
+  designJobTerms,
+  publicSearchTarget,
+} from "../domain/public-search-target.js";
+import {
   clientRequestQueries,
   clientRequestFreshness,
 } from "./client-request-search.js";
@@ -18,12 +22,11 @@ export function planDiscovery(
   adaptive = false,
   exploration?: DiscoveryLimits["exploration"],
 ): DiscoveryPlan {
-  const target = search.target.trim().replace(/\s+/gu, " ");
-  const publicTarget = target.replace(/[^\p{L}\p{N} +#.-]/gu, " ").trim();
-  const blocked =
-    !/[\p{L}\p{N}]/u.test(publicTarget) ||
-    target.length > 160 ||
-    /[@/:]|\d{6,}|[\r\n]/u.test(search.target);
+  const target = publicSearchTarget(search.target) ?? "";
+  const publicTarget =
+    search.category === "employment"
+      ? designJobTerms(target, search.arrangement === "remote")
+      : target;
   const arrangement = search.arrangement === "remote" ? " remote" : "";
   const demand = search.category === "services" ? '"looking for"' : "hiring";
   const intent =
@@ -46,7 +49,7 @@ export function planDiscovery(
     policy: adaptive ? "public-intent-v2" : "public-intent-v1",
     scoutVersion: version,
     category: search.category,
-    queries: blocked
+    queries: !publicTarget
       ? []
       : queries.map((query) => ({
           query,
@@ -62,7 +65,7 @@ export function planDiscovery(
     maximumDocuments,
     deadlineSeconds: 240,
     continuation: "explore_on_next_run",
-    blockedReason: blocked ? "public_intent_required" : null,
+    blockedReason: publicTarget ? null : "public_intent_required",
     ...(adaptive
       ? {
           exploration: {
