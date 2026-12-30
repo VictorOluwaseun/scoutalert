@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { assessPosting, roleTerms, type Posting } from "@repo/core/scouting";
+import {
+  alternativeRolePhrases,
+  assessPosting,
+  roleTerms,
+  type Posting,
+} from "@repo/core/scouting";
 import { digestWindow } from "@repo/core/notifications";
 import type { SearchDraft, ScoutAlerts } from "@repo/core/onboarding";
 
@@ -44,6 +49,31 @@ const alerts: ScoutAlerts = {
 };
 
 describe("conservative matching policies", () => {
+  it("recovers labelled alternatives without a planner and keeps ambiguous or invented role expansions out", () => {
+    expect(
+      alternativeRolePhrases(
+        "Android Engineer role, Backend Engineer Role",
+        null,
+      ),
+    ).toEqual(["android engineering", "backend engineering"]);
+    expect(
+      alternativeRolePhrases("Android or Backend Engineer", [
+        "Android Engineer",
+        "Backend Engineer",
+      ]),
+    ).toEqual(["android engineering", "backend engineering"]);
+    expect(
+      alternativeRolePhrases("Android and Backend Engineer", null),
+    ).toEqual([]);
+    expect(alternativeRolePhrases("Product designer, Figma", null)).toEqual([]);
+    expect(
+      alternativeRolePhrases("Android or Backend Engineer", [
+        "Android Engineer",
+        "Pilot",
+      ]),
+    ).toEqual([]);
+  });
+
   it("keeps public evidence separate from unverified eligibility and detailed fit", () => {
     const result = assessPosting(search, posting)!;
     expect(result.reasons).toContain(

@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import {
   ScoutingRepository,
+  alternativeRolePhrases,
   discoveryAdmissionMinutes,
+  primaryDesignTitleTerms,
   roleTerms,
   type Assessment,
   type Posting,
@@ -76,31 +78,46 @@ export class PostgresScoutingRepository extends ScoutingRepository {
     });
   }
 
-  /** Retrieves exact target matches first, then bounded service-term alternatives and recent reviewed discoveries. Retrieval is not a fit verdict; freshness, hiding and private assessment still apply. */
+  /** Retrieves fresh indexed jobs for any role in the current search plan, service-term alternatives and reviewed discoveries. Private fit uses the original brief. */
   async candidates(context: RunContext): Promise<Posting[] | null> {
-    const ready =
-      await sql`SELECT id FROM opportunity_sources WHERE kind=${context.search.category === "services" ? "client_request" : "job"} AND checked_at>now()-interval '30 minutes' LIMIT 1`.execute(
-        this.db,
-      );
+    const { request, search } = context;
+    const services = search.category === "services";
+    const kind = services ? "client_request" : "job";
+    const ready = await sql<{ targets: string[] | null }>`SELECT (
+      SELECT plan->'strategy'->'targets' FROM web_discovery_cases
+      WHERE id=${request.runId}::uuid AND scout_id=${request.scoutId}::uuid
+        AND owner_id=${request.ownerId}::uuid AND scout_version=${request.version}
+    ) AS targets FROM opportunity_sources WHERE kind=${kind} AND checked_at>now()-interval '30 minutes' LIMIT 1`.execute(
+      this.db,
+    );
 
     if (!ready.rows.length) {
       return null;
     }
 
-    const terms = roleTerms(context.search.target);
+    const terms = roleTerms(search.target);
     const query = terms.join(" ");
-    const alternatives =
-      context.search.category === "services" ? terms.join(" OR ") : query;
+    const roles = services
+      ? []
+      : alternativeRolePhrases(search.target, ready.rows[0]!.targets);
+    const alternatives = (services ? terms : [query, ...roles]).join(" OR ");
+    // The indexed document gives title words weight A. A description that merely mentions a design team cannot satisfy this clause.
+    const primaryTitle = services ? [] : primaryDesignTitleTerms(search.target);
+    const titleQuery = primaryTitle.length
+      ? sql`to_tsquery('english', ${primaryTitle.map((term) => `${term}:A`).join(" & ")})`
+      : sql`NULL::tsquery`;
     const discovered = await this.discoveredPostingIds(context);
     const found = await sql<Posting>`
       WITH retrieval AS (
         SELECT plainto_tsquery('english',${query}) AS exact,
-          websearch_to_tsquery('english',${alternatives}) AS expanded
+          websearch_to_tsquery('english',${alternatives}) AS expanded, ${titleQuery} AS primary_title
       )
       SELECT p.id,p.kind,p.source_id AS source,p.external_id AS "externalId",p.family_id AS "familyId",p.company,p.title,p.location,p.url,p.content AS text,p.source_updated_at::text AS "sourceUpdatedAt",p.fingerprint,p.version
       FROM opportunity_postings p JOIN opportunity_sources s ON s.id=p.source_id CROSS JOIN retrieval
-      WHERE NOT EXISTS(SELECT 1 FROM opportunity_feedback f WHERE f.owner_id=${context.request.ownerId}::uuid AND f.posting_id=p.id AND f.value='hidden') AND p.kind=${context.search.category === "services" ? "client_request" : "job"} AND p.open AND p.checked_at>now()-interval '30 minutes' AND s.checked_at>now()-interval '30 minutes' AND (p.search_document @@ retrieval.expanded OR p.id=ANY(${discovered}::text[]))
-      ORDER BY (p.id=ANY(${discovered}::text[])) DESC,(p.search_document @@ retrieval.exact) DESC,ts_rank_cd(p.search_document,retrieval.exact) DESC,ts_rank_cd(p.search_document,retrieval.expanded) DESC,p.id LIMIT 200
+      WHERE NOT EXISTS(SELECT 1 FROM opportunity_feedback f WHERE f.owner_id=${request.ownerId}::uuid AND f.posting_id=p.id AND f.value='hidden') AND p.kind=${kind} AND p.open AND p.checked_at>now()-interval '30 minutes' AND s.checked_at>now()-interval '30 minutes'
+        AND (p.search_document @@ retrieval.expanded OR p.search_document @@ retrieval.primary_title OR p.id=ANY(${discovered}::text[]))
+      ORDER BY (p.id=ANY(${discovered}::text[])) DESC,(coalesce(p.search_document @@ retrieval.primary_title,false) OR (${roles.length > 0} AND to_tsvector('english',p.title) @@ retrieval.expanded)) DESC,
+        (p.search_document @@ retrieval.exact) DESC,ts_rank_cd(p.search_document,retrieval.exact) DESC,ts_rank_cd(p.search_document,retrieval.expanded) DESC,p.id LIMIT 200
     `.execute(this.db);
 
     return found.rows;

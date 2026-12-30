@@ -779,6 +779,101 @@ describe.skipIf(!enabled)(
       ).toBe("unknown");
     });
 
+    it("retrieves either planned role from the index and prioritizes relevant titles for limited fit reviews", async () => {
+      const draft = { ...search, target: "Android or Backend Engineer" };
+      const { ownerId, scouts } = await fixture(1, draft);
+      const request = {
+        ownerId,
+        scoutId: scouts[0]!.id,
+        version: 1,
+        runId: randomUUID(),
+      };
+      const openings = [
+        ["android", "Android Engineer", "Build mobile apps"],
+        ["backend", "Backend Engineer", "Build APIs"],
+        [
+          "incidental",
+          "Account Manager",
+          "Work with backend engineering teams",
+        ],
+        ["other", "Product Designer", "Design products"],
+      ] as const;
+      await snapshot(
+        openings.map(([id, title, text]) => ({
+          ...posting,
+          id: `example:${id}`,
+          externalId: id,
+          familyId: id,
+          title,
+          text,
+        })),
+      );
+      const context = (await records.begin(request))!;
+      const plan = {
+        strategy: { targets: ["Android Engineer", "Backend Engineer"] },
+      };
+      await sql`INSERT INTO web_discovery_cases(id,scout_id,owner_id,scout_version,plan,status,deadline)
+        VALUES(${request.runId}::uuid,${request.scoutId}::uuid,${ownerId}::uuid,2,${JSON.stringify(plan)}::jsonb,'completed',now())`.execute(
+        db,
+      );
+      expect(await records.candidates(context)).toEqual([]);
+
+      await sql`UPDATE web_discovery_cases SET scout_version=1 WHERE id=${request.runId}::uuid`.execute(
+        db,
+      );
+      const candidates = (await records.candidates(context))!;
+      expect(
+        candidates
+          .slice(0, 2)
+          .map((item) => item.externalId)
+          .sort(),
+      ).toEqual(["android", "backend"]);
+      expect(candidates.slice(2).map((item) => item.externalId)).toEqual([
+        "incidental",
+      ]);
+      expect(context.search.target).toBe(draft.target);
+    });
+
+    it("retrieves product design titles for a UI/UX brief without admitting a passing mention in the description", async () => {
+      const draft = {
+        ...search,
+        target: "Remote Product design (UX / UI) roles",
+      };
+      const { ownerId, scouts } = await fixture(1, draft);
+      const request = {
+        ownerId,
+        scoutId: scouts[0]!.id,
+        version: 1,
+        runId: randomUUID(),
+      };
+      const openings = [
+        ["design", "Senior Product Designer", "Shape tools for artists"],
+        ["marketing", "Product Marketing Manager", "Work with design teams"],
+        ["recruiter", "Recruiter", "Partner with the product design team"],
+      ] as const;
+      await snapshot(
+        openings.map(([id, title, text]) => ({
+          ...posting,
+          id: `example:${id}`,
+          externalId: id,
+          familyId: id,
+          title,
+          text,
+        })),
+      );
+      const context = (await records.begin(request))!;
+      expect(
+        (await records.candidates(context))?.map((item) => item.externalId),
+      ).toEqual(["design"]);
+      expect(await matching.execute(request)).toBe("done");
+      const run = await db
+        .selectFrom("discovery_runs")
+        .select("match_count")
+        .where("id", "=", request.runId)
+        .executeTakeFirstOrThrow();
+      expect(run.match_count).toBe(0);
+    });
+
     /** Rewinds the shared maintenance cursor so this simulated scan always includes the test account. */
     async function rewindDeliveryScan(): Promise<void> {
       await sql`UPDATE delivery_scan_cursor SET after_owner=NULL WHERE id=1`.execute(

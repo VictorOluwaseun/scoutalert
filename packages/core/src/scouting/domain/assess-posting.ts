@@ -34,6 +34,53 @@ export function roleTerms(target: string): string[] {
   ].slice(0, 12);
 }
 
+/** Returns complete alternative search phrases for candidate retrieval. Without a plan, only explicitly labelled role lists expand. Fit still uses the confirmed brief. */
+export function alternativeRolePhrases(
+  target: string,
+  plannedTargets: readonly string[] | null,
+): string[] {
+  const planned = Array.isArray(plannedTargets) && plannedTargets.length > 1;
+  const targets = planned
+    ? plannedTargets
+    : target.split(/\s*(?:[,;]|\bor\b)\s*/iu);
+  if (
+    targets.length < 2 ||
+    targets.length > 3 ||
+    !targets.every(
+      (part) =>
+        typeof part === "string" &&
+        (planned || /\b(?:roles?|jobs?)\s*$/iu.test(part)),
+    )
+  ) {
+    return [];
+  }
+
+  const vocabulary = new Set(roleTerms(target));
+  const groups = targets.map(roleTerms);
+  if (
+    groups.some(
+      (group) => !group.length || group.some((term) => !vocabulary.has(term)),
+    )
+  ) {
+    return [];
+  }
+  const phrases = [...new Set(groups.map((group) => group.join(" ")))];
+  return phrases.length > 1 ? phrases : [];
+}
+
+/** Retrieves the primary design title when the brief puts UI/UX in parentheses. Personal fit still assesses the full specialty. */
+export function primaryDesignTitleTerms(target: string): string[] {
+  const primary = target.replace(
+    /\(\s*(?:ui[ \t]*\/[ \t]*ux|ux[ \t]*\/[ \t]*ui)\s*\)/giu,
+    " ",
+  );
+  if (primary === target) {
+    return [];
+  }
+  const terms = roleTerms(primary);
+  return terms.length > 1 && terms.includes("design") ? terms : [];
+}
+
 /** Requires a role phrase in the job title's primary segment, excluding incidental department references. */
 function hasRolePhrase(wanted: string[], title: string): boolean {
   const primary = title.split(/\s[-–—|]\s/u)[0] ?? title;
