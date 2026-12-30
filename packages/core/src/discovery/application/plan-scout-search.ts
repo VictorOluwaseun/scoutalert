@@ -64,11 +64,18 @@ export class PlanScoutSearch {
             plan.exploration.queryPolicy ?? "client-demand-v1",
             plan.exploration.remote,
           )
-        : [
-            ...targets.map((target) => `${target}${suffix} ${demand}`),
-            `site:x.com ${targets[0]} ${demand}`,
-            `site:linkedin.com/posts ${targets.at(-1)} ${demand}`,
-          ]
+        : plan.category === "employment"
+          ? [
+              `${targets[0]}${suffix} jobs`,
+              `${targets[0]}${suffix} (site:jobs.ashbyhq.com OR site:job-boards.greenhouse.io OR site:jobs.lever.co)`,
+              ...targets.slice(1).map((target) => `${target}${suffix} jobs`),
+              `${targets.at(-1)} jobs (site:x.com OR site:linkedin.com/posts)`,
+            ]
+          : [
+              ...targets.map((target) => `${target}${suffix} ${demand}`),
+              `site:x.com ${targets[0]} ${demand}`,
+              `site:linkedin.com/posts ${targets.at(-1)} ${demand}`,
+            ]
     )
       .slice(0, 4)
       .map((query) => ({
@@ -102,6 +109,10 @@ export class PlanScoutSearch {
     const choices = explorationChoices(snapshot);
     if (choices.length === 1) {
       return choices[0]!;
+    }
+    const firstOpening = firstHostedOpening(snapshot, choices);
+    if (firstOpening) {
+      return firstOpening;
     }
     const settings = snapshot.plan.exploration!;
     const input: DiscoveryReasoningInput = {
@@ -250,6 +261,43 @@ export class PlanScoutSearch {
     }
     return "progress";
   }
+}
+
+/** Spends the first employment read on a title-matched, observed employer listing before asking the model for a route. */
+function firstHostedOpening(
+  snapshot: DiscoveryExploration,
+  choices: DiscoveryDecision[],
+): DiscoveryDecision | undefined {
+  if (
+    snapshot.plan.category !== "employment" ||
+    snapshot.operations.some(({ input }) => input.kind === "document")
+  ) {
+    return undefined;
+  }
+  const targets = snapshot.plan.strategy?.targets ?? [
+    snapshot.plan.exploration!.target,
+  ];
+  return choices.find(({ action, title }) => {
+    if (
+      action?.kind !== "document" ||
+      !title ||
+      !targets.some((target) =>
+        title.toLowerCase().includes(target.toLowerCase()),
+      )
+    ) {
+      return false;
+    }
+    const { hostname, pathname } = new URL(action.url);
+    if (
+      ["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(hostname)
+    ) {
+      return /^\/[^/]+\/jobs\/\d+\/?$/u.test(pathname);
+    }
+    return (
+      ["jobs.ashbyhq.com", "jobs.lever.co"].includes(hostname) &&
+      /^\/[^/]+\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\/?$/iu.test(pathname)
+    );
+  });
 }
 
 /** Escalates observed retrieval failure, never a missing review caused by a provider outage or exhausted mini allowance. */

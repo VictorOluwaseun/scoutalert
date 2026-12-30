@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   validReasoning,
   normalizeReasoning,
@@ -74,6 +74,69 @@ function linkedEvidence(): EmployerResearch {
 }
 
 describe("model planning boundaries", () => {
+  it("uses a grounded employer detail page for the first read, reserving model routing for subsequent choices", async () => {
+    const plan = planDiscovery(
+      { ...search, category: "employment", target: "Android Engineer" },
+      1,
+      4,
+      undefined,
+      true,
+    );
+    plan.policy = "public-intent-v3";
+    plan.exploration!.candidatePolicy = "contextual-v1";
+    const urls = [
+      "https://example.org/jobs/android",
+      "https://job-boards.greenhouse.io/sample/jobs/12345",
+    ];
+    const snapshot: DiscoveryExploration = {
+      plan,
+      round: 0,
+      operations: [
+        {
+          key: "observed",
+          depth: 0,
+          input: { kind: "search", query: plan.queries[0]! },
+          result: {
+            kind: "search",
+            checkedAt: new Date().toISOString(),
+            completeness: "window",
+            nextPage: null,
+            observations: urls.map((url, i) => ({
+              url,
+              title: "Senior Android Engineer",
+              snippet: "Apply for this role.",
+              rank: i + 1,
+            })),
+          },
+        },
+      ],
+    };
+    const claim = vi.fn().mockResolvedValue({ status: "unavailable" });
+    const planner = new PlanScoutSearch(
+      { claim, complete: vi.fn(), fail: vi.fn() },
+      { configuration: "unused", reason: vi.fn() },
+    );
+    const input = {
+      ownerId: "owner",
+      scoutId: "scout",
+      runId: "run",
+      version: 1,
+    };
+    const first = await planner.next(input, snapshot);
+    expect(first).toMatchObject({
+      action: { kind: "document", url: urls[1] },
+      parentKey: "observed",
+    });
+    expect(claim).not.toHaveBeenCalled();
+    snapshot.operations.push({
+      key: "capture",
+      depth: 1,
+      input: { kind: "document", url: urls[1]! },
+      result: null,
+    });
+    await planner.next(input, snapshot);
+    expect(claim).toHaveBeenCalledOnce();
+  });
   it("returns an admitted fallback when duplicate search observations disagree on title and parent", async () => {
     const plan = planDiscovery(
       { ...search, category: "services", target: "Website redesign" },

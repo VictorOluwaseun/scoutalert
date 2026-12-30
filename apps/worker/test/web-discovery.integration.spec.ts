@@ -530,6 +530,11 @@ describe.skipIf(!enabled)(
         "Product designer",
         "UX designer",
       ]);
+      expect(
+        plan?.queries.some(({ query }) =>
+          query.includes("site:jobs.ashbyhq.com"),
+        ),
+      ).toBe(true);
       expect(plan?.queries.some((query) => query.query.includes(" or "))).toBe(
         false,
       );
