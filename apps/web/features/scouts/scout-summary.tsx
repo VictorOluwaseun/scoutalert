@@ -71,6 +71,13 @@ export function ScoutSummary({
           check.
         </p>
       )}
+      <p className="dashboard-brief-goal dashboard-current-goal">
+        {search.goal}
+      </p>
+      <p className="dashboard-current-schedule">
+        <Icon name="bell" size={16} /> {scoutAlertSchedule(alerts)}
+      </p>
+      <ScoutControls key={`${scout.id}:${scout.version}`} scout={scout} />
       <details className="dashboard-scout-details">
         <summary>
           View confirmed brief <Icon name="chevronDown" size={18} />
@@ -85,19 +92,7 @@ export function ScoutSummary({
             {search.residence || "Residence not specified"}
           </span>
         </div>
-        <div className="dashboard-scout-schedule">
-          <Icon
-            name={alerts.frequency === "dashboard" ? "eye" : "bell"}
-            size={18}
-          />
-          <span>
-            {scout.status === "paused"
-              ? `Paused · Saved schedule: ${scoutAlertSchedule(alerts)}`
-              : scoutAlertSchedule(alerts)}
-          </span>
-        </div>
         <div className="dashboard-brief-content">
-          <p className="dashboard-brief-goal">{search.goal}</p>
           <dl>
             <div>
               <dt>Role or type of work</dt>
@@ -143,11 +138,13 @@ export function ScoutSummary({
               </dd>
             </div>
             <div>
-              <dt>Prompt alerts</dt>
+              <dt>Alerts between digests</dt>
               <dd>
-                {alerts.promptAlerts
-                  ? `Strong matches · At most one per 24 hours · Quiet ${alerts.quietHours?.start ?? "20:00"}–${alerts.quietHours?.end ?? "08:00"} (${alerts.timezone})`
-                  : "Off"}
+                {alerts.immediateAlerts
+                  ? "New matches by email as soon as they’re found"
+                  : alerts.promptAlerts
+                    ? `Strong matches · At most one per 24 hours · Quiet ${alerts.quietHours?.start ?? "20:00"}–${alerts.quietHours?.end ?? "08:00"} (${alerts.timezone})`
+                    : "Off"}
               </dd>
             </div>
             <div>
@@ -161,7 +158,6 @@ export function ScoutSummary({
           </dl>
         </div>
       </details>
-      <ScoutControls key={`${scout.id}:${scout.version}`} scout={scout} />
     </article>
   );
 }

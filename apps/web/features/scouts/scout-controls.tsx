@@ -29,14 +29,21 @@ export function ScoutControls({ scout }: { scout: ManagedScout }) {
     <div className="workspace-controls">
       <div className="workspace-control-buttons">
         <Link
-          className={buttonVariants({ variant: "secondary" })}
+          className={buttonVariants()}
           href={`/dashboard/scouts/${scout.id}`}
         >
           <Icon name="pencil" size={18} />
-          Edit scout
+          Edit search
+        </Link>
+        <Link
+          className={buttonVariants({ variant: "secondary" })}
+          href={`/dashboard/scouts/${scout.id}?section=alerts`}
+        >
+          <Icon name="bell" size={18} />
+          Alert settings
         </Link>
         <button
-          className={buttonVariants({ variant: "secondary" })}
+          className="workspace-text-button"
           type="button"
           onClick={toggle}
           disabled={mutation.busy}

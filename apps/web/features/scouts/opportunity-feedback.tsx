@@ -6,7 +6,7 @@ import { Icon } from "@repo/ui/components/icon";
 import type { Opportunity } from "./scout-contracts";
 import { useScoutMutation } from "./use-scout-mutation";
 
-/** Makes recipient-level relevance choices explicit and reversible; compact listing controls use the same revision-fenced mutations. */
+/** Lets a person rate a match or stop reminders for that posting across their scouts. */
 export function OpportunityFeedbackControls({
   opportunity,
   compact = false,
@@ -18,9 +18,12 @@ export function OpportunityFeedbackControls({
   const mutation = useScoutMutation();
   const feedback = opportunity.feedback ?? { value: "none", version: 0 };
   const hidden = feedback.value === "hidden";
+  const applied = feedback.value === "applied";
 
   /** Uses the displayed feedback revision and refreshes the private feed after persistence. */
-  async function choose(value: "relevant" | "hidden" | "none"): Promise<void> {
+  async function choose(
+    value: NonNullable<Opportunity["feedback"]>["value"],
+  ): Promise<void> {
     const result = await mutation.submit("/api/scouts/feedback", {
       postingId: opportunity.id,
       version: feedback.version,
@@ -40,24 +43,26 @@ export function OpportunityFeedbackControls({
           : "workspace-feedback"
       }
       role="group"
-      aria-label={`Relevance for ${opportunity.title}`}
+      aria-label={`Actions for ${opportunity.title}`}
     >
-      {(!compact || hidden) && (
+      {(!compact || hidden || applied) && (
         <p>
           {hidden
             ? "Hidden across your scouts. We won’t include it in new alerts."
-            : "Is this opportunity relevant to you?"}
+            : applied
+              ? "Marked as applied. You won’t get a reminder for this opportunity."
+              : "Is this opportunity relevant to you?"}
         </p>
       )}
       <div className="workspace-control-buttons">
-        {hidden ? (
+        {hidden || applied ? (
           <button
             type="button"
             className={buttonVariants({ variant: "secondary" })}
             disabled={mutation.busy}
             onClick={() => choose("none")}
           >
-            Undo hide
+            {hidden ? "Undo hide" : "Undo applied"}
           </button>
         ) : (
           <>
@@ -72,6 +77,14 @@ export function OpportunityFeedbackControls({
             >
               <Icon name="check" size={18} />
               {feedback.value === "relevant" ? "Marked relevant" : "Relevant"}
+            </button>
+            <button
+              type="button"
+              className={buttonVariants({ variant: "secondary" })}
+              disabled={mutation.busy}
+              onClick={() => choose("applied")}
+            >
+              Mark as applied
             </button>
             <button
               type="button"

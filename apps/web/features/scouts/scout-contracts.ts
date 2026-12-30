@@ -34,10 +34,14 @@ export interface SavedScout {
     timezone: string;
     deliveryTime: string;
     weekday: string;
+    immediateAlerts?: boolean;
     promptAlerts: boolean;
     quietHours?: { start: string; end: string };
     consent: boolean;
-    consentVersion: "opportunity-alerts-v1";
+    consentVersion:
+      | "opportunity-alerts-v1"
+      | "opportunity-alerts-v2"
+      | "opportunity-alerts-v3";
   };
 }
 
@@ -77,7 +81,10 @@ export interface ScoutDashboard {
 /** Transport evidence is separate from saved briefs; all source links are validated before rendering. */
 export interface Opportunity {
   kind?: "job" | "client_request";
-  feedback?: { value: "relevant" | "hidden" | "none"; version: number };
+  feedback?: {
+    value: "relevant" | "applied" | "hidden" | "none";
+    version: number;
+  };
   id: string;
   title: string;
   company: string | null;
@@ -403,8 +410,12 @@ export function parseSavedScout(value: unknown): SavedScout | null {
       (field) => typeof alerts[field] === "string",
     ) &&
     typeof alerts.consent === "boolean" &&
+    (alerts.immediateAlerts === undefined ||
+      typeof alerts.immediateAlerts === "boolean") &&
     typeof alerts.promptAlerts === "boolean" &&
-    alerts.consentVersion === "opportunity-alerts-v1";
+    (alerts.consentVersion === "opportunity-alerts-v1" ||
+      alerts.consentVersion === "opportunity-alerts-v2" ||
+      alerts.consentVersion === "opportunity-alerts-v3");
 
   if (
     !validSearch ||
@@ -514,7 +525,7 @@ function validFeedback(value: unknown): boolean {
 
   return Boolean(
     item &&
-    ["relevant", "hidden", "none"].includes(String(item.value)) &&
+    ["relevant", "applied", "hidden", "none"].includes(String(item.value)) &&
     Number.isSafeInteger(item.version) &&
     Number(item.version) >= 0,
   );

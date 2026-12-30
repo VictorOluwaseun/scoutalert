@@ -10,10 +10,13 @@ export const metadata = { title: "Edit your scout · ScoutAlert" };
 /** Loads owner-scoped state on the server; only a confirmed explicit save changes the scout. */
 export default async function EditScoutPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ section?: string }>;
 }) {
   const { id } = await params;
+  const alertsOnly = (await searchParams).section === "alerts";
   const result = await readManagedScout(id);
 
   if (result.status === "signed_out") {
@@ -28,8 +31,9 @@ export default async function EditScoutPage({
     return (
       <DashboardShell account={result.account} section="scouts">
         <EditScout
-          key={`${result.scout.id}:${result.scout.version}`}
+          key={`${result.scout.id}:${result.scout.version}:${alertsOnly}`}
           scout={result.scout}
+          alertsOnly={alertsOnly}
         />
       </DashboardShell>
     );

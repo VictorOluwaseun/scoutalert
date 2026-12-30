@@ -121,12 +121,6 @@
   font-weight: 400;
   color: var(--muted-foreground);
 }
-.workspace-consent {
-  padding: 20px;
-  background: var(--workspace-soft);
-  border: 1px solid #d3dba9;
-  border-radius: 8px;
-}
 .workspace-save-bar {
   display: flex;
   flex-wrap: wrap;

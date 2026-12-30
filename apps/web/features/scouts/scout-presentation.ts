@@ -9,5 +9,6 @@ export function scoutAlertSchedule(alerts: SavedScout["alerts"]): string {
   const day =
     alerts.frequency === "weekly" ? `Every ${alerts.weekday}` : "Daily";
 
-  return `${day} at ${alerts.deliveryTime} · ${alerts.timezone}`;
+  const schedule = `${day} at ${alerts.deliveryTime} · ${alerts.timezone}`;
+  return alerts.immediateAlerts ? `Immediate emails · ${schedule}` : schedule;
 }

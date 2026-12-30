@@ -78,6 +78,12 @@ export function Dashboard({
   asOf: number;
 }) {
   const hasScouts = page.items.length > 0;
+  const featuredScout = olderPage
+    ? undefined
+    : (page.items.find((scout) => scout.status === "active") ?? page.items[0]);
+  const otherScouts = page.items.filter(
+    (scout) => scout.id !== featuredScout?.id,
+  );
   const hasActiveScouts = page.items.some((scout) => scout.status === "active");
   const searching = page.items.some(
     (scout) =>
@@ -102,31 +108,52 @@ export function Dashboard({
           </div>
           <div className="dashboard-heading-actions">
             <RefreshDashboard searching={searching} />
-            <Link
-              className={buttonVariants()}
-              href="/onboarding?step=goal&new=1"
-            >
-              <Icon name="compass" size={18} />
-              {hasScouts ? "Add a scout" : "Create a scout"}
-            </Link>
+            {(!featuredScout || otherScouts.length > 0) && (
+              <Link
+                className={buttonVariants()}
+                href={
+                  hasScouts
+                    ? "/dashboard/scouts"
+                    : "/onboarding?step=goal&new=1"
+                }
+              >
+                <Icon name="compass" size={18} />
+                {hasScouts ? "Manage scouts" : "Create a scout"}
+              </Link>
+            )}
           </div>
         </header>
-        <div className="dashboard-intro">
-          <Icon name={hasScouts ? "compass" : "search"} size={20} />
-          <p>
-            {hasScouts ? (
-              <>
-                <strong>Potential matches need a closer look.</strong> Review
-                the source and any details still to confirm.
-              </>
-            ) : (
-              <>
-                <strong>Start with what you’re looking for.</strong> Create a
-                scout for jobs, contracts or client projects.
-              </>
-            )}
-          </p>
-        </div>
+        {featuredScout ? (
+          <section
+            className="dashboard-current-scout"
+            id="scouts"
+            aria-label="Your scout"
+          >
+            <ScoutSummary
+              scout={featuredScout}
+              run={page.discovery.runs.find(
+                (run) => run.scoutId === featuredScout.id,
+              )}
+            />
+          </section>
+        ) : (
+          <div className="dashboard-intro">
+            <Icon name={hasScouts ? "compass" : "search"} size={20} />
+            <p>
+              {hasScouts ? (
+                <>
+                  <strong>Potential matches need a closer look.</strong> Review
+                  the source and any details still to confirm.
+                </>
+              ) : (
+                <>
+                  <strong>Start with what you’re looking for.</strong> Create a
+                  scout for jobs, contracts or client projects.
+                </>
+              )}
+            </p>
+          </div>
+        )}
         <div className="dashboard-layout">
           <section
             id="opportunities"
@@ -251,77 +278,87 @@ export function Dashboard({
             className="dashboard-context"
             aria-label="Your scouts and search coverage"
           >
-            <section id="scouts" aria-labelledby="scouts-heading">
-              <div className="dashboard-section-heading">
-                <h2 id="scouts-heading">Your scouts</h2>
-                <Link
-                  className="dashboard-manage-link"
-                  href="/dashboard/scouts"
-                >
-                  Manage <Icon name="arrowRight" size={15} />
-                </Link>
-              </div>
-              {olderPage && (
-                <p className="dashboard-earlier-note">
-                  Earlier scouts saved to your account.
-                </p>
-              )}
-              {hasScouts ? (
-                <div className="dashboard-scout-list">
-                  {page.items.map((scout) => (
-                    <ScoutSummary
-                      key={scout.id}
-                      scout={scout}
-                      run={page.discovery.runs.find(
-                        (run) => run.scoutId === scout.id,
-                      )}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div className="dashboard-no-scouts">
-                  <Icon name="compass" size={25} />
-                  <h3>
-                    {olderPage
-                      ? "No more scouts on this page"
-                      : "Set your search direction"}
-                  </h3>
-                  <p>
-                    {olderPage
-                      ? "Return to your latest scouts to see the current list."
-                      : "Each scout keeps its own brief and alert preferences."}
-                  </p>
+            {(!featuredScout || otherScouts.length > 0 || page.nextCursor) && (
+              <section
+                id={featuredScout ? "other-scouts" : "scouts"}
+                aria-labelledby="scouts-heading"
+              >
+                <div className="dashboard-section-heading">
+                  <h2 id="scouts-heading">
+                    {featuredScout ? "Other scouts" : "Your scouts"}
+                  </h2>
                   <Link
-                    className="dashboard-text-link"
-                    href={
-                      olderPage ? "/dashboard" : "/onboarding?step=goal&new=1"
-                    }
+                    className="dashboard-manage-link"
+                    href="/dashboard/scouts"
                   >
-                    {olderPage ? "Latest scouts" : "Create a scout"}
+                    Manage <Icon name="arrowRight" size={15} />
                   </Link>
                 </div>
-              )}
-              {(olderPage || page.nextCursor) && (
-                <nav className="dashboard-pagination" aria-label="Scout pages">
-                  {olderPage && (
+                {olderPage && (
+                  <p className="dashboard-earlier-note">
+                    Earlier scouts saved to your account.
+                  </p>
+                )}
+                {hasScouts ? (
+                  <div className="dashboard-scout-list">
+                    {otherScouts.map((scout) => (
+                      <ScoutSummary
+                        key={scout.id}
+                        scout={scout}
+                        run={page.discovery.runs.find(
+                          (run) => run.scoutId === scout.id,
+                        )}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="dashboard-no-scouts">
+                    <Icon name="compass" size={25} />
+                    <h3>
+                      {olderPage
+                        ? "No more scouts on this page"
+                        : "Set your search direction"}
+                    </h3>
+                    <p>
+                      {olderPage
+                        ? "Return to your latest scouts to see the current list."
+                        : "Each scout keeps its own brief and alert preferences."}
+                    </p>
                     <Link
-                      className={buttonVariants({ variant: "secondary" })}
-                      href="/dashboard"
+                      className="dashboard-text-link"
+                      href={
+                        olderPage ? "/dashboard" : "/onboarding?step=goal&new=1"
+                      }
                     >
-                      Latest scouts
+                      {olderPage ? "Latest scouts" : "Create a scout"}
                     </Link>
-                  )}
-                  {page.nextCursor && (
-                    <Link
-                      className={buttonVariants({ variant: "secondary" })}
-                      href={`/dashboard?after=${encodeURIComponent(page.nextCursor)}`}
-                    >
-                      Earlier scouts <Icon name="arrowRight" size={16} />
-                    </Link>
-                  )}
-                </nav>
-              )}
-            </section>
+                  </div>
+                )}
+                {(olderPage || page.nextCursor) && (
+                  <nav
+                    className="dashboard-pagination"
+                    aria-label="Scout pages"
+                  >
+                    {olderPage && (
+                      <Link
+                        className={buttonVariants({ variant: "secondary" })}
+                        href="/dashboard"
+                      >
+                        Latest scouts
+                      </Link>
+                    )}
+                    {page.nextCursor && (
+                      <Link
+                        className={buttonVariants({ variant: "secondary" })}
+                        href={`/dashboard?after=${encodeURIComponent(page.nextCursor)}`}
+                      >
+                        Earlier scouts <Icon name="arrowRight" size={16} />
+                      </Link>
+                    )}
+                  </nav>
+                )}
+              </section>
+            )}
             <Link
               className="dashboard-discovery-link"
               href="/dashboard/discovery"
