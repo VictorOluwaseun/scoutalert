@@ -49,30 +49,55 @@ export class PostgresDiscoveryLeadRepository {
       })
       .sort((a, b) => a.id.localeCompare(b.id));
 
+    if (!candidates.length) {
+      return;
+    }
+
+    // Retain the first observation per operation and the last non-null public
+    // metadata per lead, including when historical results repeat a canonical URL.
+    const leads = new Map<string, (typeof candidates)[number]>();
+    const observations = new Map<string, (typeof candidates)[number]>();
+    const hosts = new Map<string, string>();
     for (const item of candidates) {
-      const hostname = new URL(item.url).hostname;
-      await sql`INSERT INTO web_discovery_leads(id,url,source,title,snippet,first_seen_at,last_seen_at) VALUES(${item.id},${item.url},${hostname},${item.title},${item.snippet},${result.checkedAt}::timestamptz,${result.checkedAt}::timestamptz) ON CONFLICT(id) DO UPDATE SET review_key=CASE WHEN web_discovery_leads.content_status<>'fetched' AND (coalesce(excluded.title,web_discovery_leads.title) IS DISTINCT FROM web_discovery_leads.title OR coalesce(excluded.snippet,web_discovery_leads.snippet) IS DISTINCT FROM web_discovery_leads.snippet) THEN NULL ELSE web_discovery_leads.review_key END,last_seen_at=excluded.last_seen_at,title=coalesce(excluded.title,web_discovery_leads.title),snippet=coalesce(excluded.snippet,web_discovery_leads.snippet) WHERE excluded.last_seen_at>=web_discovery_leads.last_seen_at`.execute(
-        this.tx,
-      );
-      await sql`INSERT INTO web_discovery_observations(operation_key,lead_id,rank,title,snippet,observed_at) VALUES(${operationKey},${item.id},${item.rank},${item.title},${item.snippet},${result.checkedAt}::timestamptz) ON CONFLICT DO NOTHING`.execute(
-        this.tx,
-      );
-      await sql`INSERT INTO web_discovery_case_leads(case_id,lead_id) VALUES(${caseId}::uuid,${item.id}) ON CONFLICT DO NOTHING`.execute(
-        this.tx,
-      );
+      const prior = leads.get(item.id);
+      leads.set(item.id, {
+        ...item,
+        title: item.title ?? prior?.title ?? null,
+        snippet: item.snippet ?? prior?.snippet ?? null,
+      });
+      observations.set(item.id, observations.get(item.id) ?? item);
+      hosts.set(new URL(item.url).hostname, item.url);
     }
-
-    const hosts = new Map(
-      candidates.map((item) => [new URL(item.url).hostname, item.url]),
+    const checked = sql`${result.checkedAt}::timestamptz`;
+    const leadRows = [...leads.values()].map(
+      (item) =>
+        sql`(${item.id},${item.url},${new URL(item.url).hostname},${item.title},${item.snippet},${checked},${checked})`,
     );
-
-    for (const [hostname, url] of [...hosts].sort(([a], [b]) =>
-      a.localeCompare(b),
-    )) {
-      await sql`INSERT INTO web_source_candidates(hostname,example_url,first_seen_at,last_seen_at) VALUES(${hostname},${url},${result.checkedAt}::timestamptz,${result.checkedAt}::timestamptz) ON CONFLICT(hostname) DO UPDATE SET last_seen_at=greatest(web_source_candidates.last_seen_at,excluded.last_seen_at)`.execute(
-        this.tx,
+    const observedRows = [...observations.values()].map(
+      (item) =>
+        sql`(${operationKey},${item.id},${item.rank},${item.title},${item.snippet},${checked})`,
+    );
+    const caseRows = [...leads.keys()].map(
+      (id) => sql`(${caseId}::uuid,${id})`,
+    );
+    const hostRows = [...hosts]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(
+        ([hostname, url]) => sql`(${hostname},${url},${checked},${checked})`,
       );
-    }
+    await sql`INSERT INTO web_discovery_leads(id,url,source,title,snippet,first_seen_at,last_seen_at) VALUES ${sql.join(leadRows)}
+      ON CONFLICT(id) DO UPDATE SET review_key=CASE WHEN web_discovery_leads.content_status<>'fetched' AND (coalesce(excluded.title,web_discovery_leads.title) IS DISTINCT FROM web_discovery_leads.title OR coalesce(excluded.snippet,web_discovery_leads.snippet) IS DISTINCT FROM web_discovery_leads.snippet) THEN NULL ELSE web_discovery_leads.review_key END,last_seen_at=excluded.last_seen_at,title=coalesce(excluded.title,web_discovery_leads.title),snippet=coalesce(excluded.snippet,web_discovery_leads.snippet) WHERE excluded.last_seen_at>=web_discovery_leads.last_seen_at`.execute(
+      this.tx,
+    );
+    await sql`INSERT INTO web_discovery_observations(operation_key,lead_id,rank,title,snippet,observed_at) VALUES ${sql.join(observedRows)} ON CONFLICT DO NOTHING`.execute(
+      this.tx,
+    );
+    await sql`INSERT INTO web_discovery_case_leads(case_id,lead_id) VALUES ${sql.join(caseRows)} ON CONFLICT DO NOTHING`.execute(
+      this.tx,
+    );
+    await sql`INSERT INTO web_source_candidates(hostname,example_url,first_seen_at,last_seen_at) VALUES ${sql.join(hostRows)} ON CONFLICT(hostname) DO UPDATE SET last_seen_at=greatest(web_source_candidates.last_seen_at,excluded.last_seen_at)`.execute(
+      this.tx,
+    );
 
     for (const item of candidates.sort((a, b) => a.rank - b.rank)) {
       if (remaining === 0) {

@@ -388,6 +388,48 @@ describe.skipIf(!enabled)(
       }
     });
 
+    it("stores repeated canonical URLs from one search as one lead while retaining their first observation", async () => {
+      const request = await fixture();
+      await open(request, { ...capability, id: randomUUID() });
+      const claim = await records.claim(request, limits);
+      if (claim.status !== "claimed") {
+        throw new Error("expected_search");
+      }
+      const url = `https://${randomUUID()}.example.org/jobs/42`;
+      await records.complete(claim.key, claim.token, {
+        ...result(url),
+        observations: [
+          { url, rank: 1, title: "Employer listing", snippet: null },
+          {
+            url: `${url}?utm_source=second`,
+            rank: 2,
+            title: null,
+            snippet: "Applications open",
+          },
+        ],
+      });
+      await records.claim(request, limits);
+      const saved = await sql<{
+        title: string;
+        snippet: string;
+        rank: number;
+        observed: string | null;
+      }>`
+        SELECT l.title,l.snippet,o.rank,o.snippet AS observed FROM web_discovery_case_leads cl
+        JOIN web_discovery_leads l ON l.id=cl.lead_id JOIN web_discovery_observations o ON o.lead_id=l.id
+        WHERE cl.case_id=${request.runId}::uuid AND o.operation_key=${claim.key}`.execute(
+        db,
+      );
+      expect(saved.rows).toEqual([
+        {
+          title: "Employer listing",
+          snippet: "Applications open",
+          rank: 1,
+          observed: null,
+        },
+      ]);
+    });
+
     it("splits alternative goals and uses completed source reviews during the same discovery run", async () => {
       const target = "Product designer or UX designer";
       const request = await fixture(target);
