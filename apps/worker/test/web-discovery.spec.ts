@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   normalizeReasoning,
+  monitorFingerprint,
   planDiscovery,
   socialQuery,
   validReasoning,
@@ -14,6 +15,7 @@ import {
   documentText,
   parseFormalPosting,
   canonicalDiscoveryUrl,
+  reviewInput,
 } from "@repo/adapters/discovery";
 
 const brief: SearchDraft = {
@@ -243,6 +245,85 @@ describe("public discovery boundaries", () => {
       "Hiring",
     );
   });
+  it("shares the review across WWR counters and ads but recognizes material job edits", async () => {
+    const url = "https://weworkremotely.com/remote-jobs/example-designer";
+    const readJob = async (
+      age: number,
+      pay = 90000,
+      apply = "apply",
+      expires = "2099-05-01",
+    ) => {
+      const body = [
+        html({ ...job, validThrough: expires }),
+        `<p>Posted ${age} hours ago</p><p>Jobs posted: ${age}</p>`,
+        `<p>* Posted on ${age} hours ago</p><p>${44500 + age} Remote jobs posted</p>`,
+        `<p>Salary USD ${pay} per year. Latin America Only</p>`,
+        `<a href="/${apply}">Apply now</a><a href="/listing_ads/18/click?pk=${age}">Try free</a>`,
+      ].join("");
+      const read = vi
+        .fn()
+        .mockResolvedValueOnce({ status: 404, body: "" })
+        .mockResolvedValueOnce({ status: 200, contentType: "text/html", body });
+      const doc = await new PublicSourceDocumentRepository({
+        read,
+      } as unknown as PublicHttpRepository).read(url);
+      expect(doc.posting?.title).toBe(job.title);
+      expect(doc.text).toContain("Latin America Only");
+      expect(doc.links).toEqual([
+        { url: new URL(`/${apply}`, url).href, text: "Apply now" },
+      ]);
+      const input = reviewInput({
+        id: "listing",
+        url,
+        title: null,
+        snippet: null,
+        content_status: doc.status,
+        document: doc,
+        last_seen_at: doc.checkedAt,
+      });
+      return { review: input.fingerprint, monitor: monitorFingerprint(doc) };
+    };
+    const [original, refreshed, pay, link, deadline] = await Promise.all([
+      readJob(21),
+      readJob(22),
+      readJob(23, 95000),
+      readJob(24, 90000, "new-application"),
+      readJob(25, 90000, "apply", "2099-06-01"),
+    ]);
+    expect(refreshed).toEqual(original);
+    for (const changed of [pay, link, deadline]) {
+      expect(changed.review).not.toBe(original.review);
+      expect(changed.monitor).not.toBe(original.monitor);
+    }
+  });
+  it("withholds the job board homepage when a WWR job redirects there", async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 404, body: "" })
+      .mockResolvedValueOnce({
+        status: 302,
+        body: "",
+        headers: { location: "/" },
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        contentType: "text/html",
+        body: html(job),
+      });
+    const repository = new PublicSourceDocumentRepository({
+      read,
+    } as unknown as PublicHttpRepository);
+    expect(
+      await repository.read(
+        "https://weworkremotely.com/remote-jobs/example-designer",
+      ),
+    ).toMatchObject({
+      status: "unavailable",
+      reason: "source_not_found",
+      text: null,
+      posting: null,
+    });
+  }, 10000);
   it("keeps monthly search filtering while permitting an explicitly undated source query", async () => {
     const request = vi
       .fn()

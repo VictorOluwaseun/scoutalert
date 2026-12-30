@@ -93,6 +93,7 @@ export function parseFormalPosting(
   html: string,
   url: string,
   now: Date,
+  renderedText?: string,
 ): Posting | null {
   const jobs = structuredNodes(html)
     .map((node) => jobSchema.safeParse(node))
@@ -155,7 +156,7 @@ export function parseFormalPosting(
   );
   const text = [
     documentText(job.description),
-    documentText(html),
+    renderedText ?? documentText(html),
     `Source job metadata: ${JSON.stringify(facts)}`,
   ]
     .filter(Boolean)

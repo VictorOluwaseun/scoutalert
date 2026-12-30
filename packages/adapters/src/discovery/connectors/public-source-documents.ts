@@ -18,6 +18,11 @@ import { freelancerRequestContent } from "./freelancer-request-content.js";
 import { peoplePerHourRequestContent } from "./peopleperhour-request-content.js";
 import { documentAccessReason } from "./document-access.js";
 import { pdfSourceContent } from "./pdf-source-content.js";
+import {
+  isListingAd,
+  isWeWorkRemotelyJob,
+  listingText,
+} from "./we-work-remotely.js";
 
 /** Reads permitted public pages, escalating thin JavaScript shells to an optional bounded browser repository. */
 export class PublicSourceDocumentRepository extends SourceDocumentRepository {
@@ -103,6 +108,17 @@ export class PublicSourceDocumentRepository extends SourceDocumentRepository {
     const response = retrieved.response;
     url = retrieved.url;
     empty = { ...empty, retrievedUrl: url, sitemaps: session.sitemaps(url) };
+    // A removed listing can redirect to the board's rotating front page.
+    if (
+      isWeWorkRemotelyJob(empty.url) &&
+      /^https:\/\/(?:www\.)?weworkremotely\.com\/(?:\?|$)/iu.test(url)
+    ) {
+      return {
+        ...empty,
+        reason: "source_not_found",
+        hostDelaySeconds: session.hostDelaySeconds,
+      };
+    }
     if (response.status === 200 && response.binary) {
       return pdfSourceContent(response.binary, empty, session);
     }
@@ -188,7 +204,18 @@ export class PublicSourceDocumentRepository extends SourceDocumentRepository {
       reason ??
       selected?.reason ??
       null;
-    const links = documentLinks(html, url);
+    const now = new Date();
+    const boardText = isWeWorkRemotelyJob(url) ? listingText(text) : undefined;
+    const posting =
+      reason || selected ? null : parseFormalPosting(html, url, now, boardText);
+    const boardJob = posting && boardText !== undefined;
+    const anchors = documentLinks(html, url);
+    const links = boardJob
+      ? anchors.filter((link) => !isListingAd(link))
+      : anchors;
+    if (boardJob) {
+      text = boardText;
+    }
     const feeds = documentFeeds(html, url);
     const searchForms = documentSearchForms(html, url);
     const next = documentPagination(html, url);
@@ -197,7 +224,6 @@ export class PublicSourceDocumentRepository extends SourceDocumentRepository {
       next,
       contentFingerprint: discoveryKey(items.length ? items : text),
     };
-    const now = new Date();
     return {
       ...empty,
       checkedAt: now.toISOString(),
@@ -216,8 +242,9 @@ export class PublicSourceDocumentRepository extends SourceDocumentRepository {
         reason,
         selected?.parser,
         selected?.availability,
+        ...(boardJob ? [posting.fingerprint] : []),
       ]),
-      posting: reason || selected ? null : parseFormalPosting(html, url, now),
+      posting,
       truncated: reason !== null,
       hostDelaySeconds: session.hostDelaySeconds,
       links,
