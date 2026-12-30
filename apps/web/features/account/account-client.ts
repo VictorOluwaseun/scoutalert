@@ -148,8 +148,22 @@ function isChallenge(value: unknown): value is CodeChallenge {
   );
 }
 
-/** Restores account/contact state only from the authoritative identity endpoint. */
-export async function loadAccountContext(): Promise<AccountContext> {
+let pendingBrowserContext: Promise<AccountContext> | undefined;
+
+/** Shares only an in-flight browser read so simultaneous mounts receive the same initial cookie and CSRF token. */
+export function loadAccountContext(): Promise<AccountContext> {
+  if (typeof window === "undefined") {
+    return readAccountContext();
+  }
+
+  pendingBrowserContext ??= readAccountContext().finally(() => {
+    pendingBrowserContext = undefined;
+  });
+  return pendingBrowserContext;
+}
+
+/** Reads fresh account and challenge state without retaining a completed session response. */
+async function readAccountContext(): Promise<AccountContext> {
   const context = object(await sendAccountRequest("/api/identity/context"));
 
   if (

@@ -145,6 +145,12 @@ export function useAccountSetup() {
     } catch (error) {
       if (
         error instanceof AccountRequestError &&
+        error.code === "invalid_csrf"
+      ) {
+        csrf.current = "";
+      }
+      if (
+        error instanceof AccountRequestError &&
         error.code === "unauthenticated"
       ) {
         setAccount(null);
@@ -167,11 +173,17 @@ export function useAccountSetup() {
       : await loadAccountContext().catch(() => null);
     const nextChallenge = result ?? recovered?.challenge;
 
+    if (recovered) {
+      csrf.current = recovered.csrfToken;
+      setAccount(recovered.account);
+      setChallenge(recovered.challenge);
+    }
     if (!nextChallenge || nextChallenge.email !== email.trim().toLowerCase()) {
       return false;
     }
 
     setChallenge(nextChallenge);
+    setError("");
     setNow(Date.now());
 
     return true;

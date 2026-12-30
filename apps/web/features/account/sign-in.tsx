@@ -144,6 +144,12 @@ export function SignIn() {
       router.replace("/dashboard");
       router.refresh();
     } catch (failure) {
+      if (
+        failure instanceof AccountRequestError &&
+        failure.code === "invalid_csrf"
+      ) {
+        csrf.current = "";
+      }
       setError(
         failure instanceof Error ? failure.message : "Please try again.",
       );
@@ -165,6 +171,9 @@ export function SignIn() {
   async function recoverChallenge() {
     const recovered = await loadAccountContext().catch(() => null);
 
+    if (recovered) {
+      csrf.current = recovered.csrfToken;
+    }
     if (recovered?.challenge?.email !== email.trim().toLowerCase()) {
       return;
     }
