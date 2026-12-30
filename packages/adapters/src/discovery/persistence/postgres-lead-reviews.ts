@@ -27,6 +27,7 @@ import {
 } from "../intelligence/review-input.js";
 import { discoveryKey } from "./discovery-identities.js";
 import { PostgresWebPostingRepository } from "./postgres-web-postings.js";
+import { supersedeDeferredReviews } from "./postgres-discovery-leads.js";
 
 import { refundUnsentAdmission } from "../../scouting/intelligence/postgres-unsent-admission.js";
 import { lockWebSources } from "./web-source-locks.js";
@@ -102,8 +103,12 @@ export class PostgresLeadReviewRepository extends LeadReviewRepository {
       a.key.localeCompare(b.key),
     )) {
       await sql`INSERT INTO web_lead_reviews(key,lead_id,configuration,input) VALUES(${record.key},${record.input.id},${configuration},${JSON.stringify(record.input)}::jsonb)
-        ON CONFLICT(key) DO UPDATE SET input=excluded.input,state='pending',failure=NULL,attempts=0,retry_at=NULL,posting_id=NULL,posting_version=NULL
-        WHERE web_lead_reviews.failure='source_unavailable'`.execute(tx);
+        ON CONFLICT(key) DO UPDATE SET input=excluded.input,state='pending',failure=NULL,
+          attempts=CASE WHEN web_lead_reviews.failure='source_unavailable' THEN 0 ELSE web_lead_reviews.attempts END,
+          retry_at=NULL,posting_id=NULL,posting_version=NULL
+        WHERE web_lead_reviews.failure IN ('source_unavailable','source_superseded')`.execute(
+        tx,
+      );
       const directory = collectionDirectoryReview(record.input);
       if (directory) {
         await this.accept(tx, record.key, record.input, directory);
@@ -462,11 +467,20 @@ export class PostgresLeadReviewRepository extends LeadReviewRepository {
     });
   }
 
-  /** An unsent batch keeps every public input pending; replay cannot refund another attempt or erase real provider failures. */
+  /** Refunds an unsent batch once. A document can change while admission is pending, so only current captures stay retryable. */
   private async defer(token: string, retryAt: string): Promise<void> {
     await this.db.transaction().execute(async (tx) => {
-      await sql`UPDATE web_lead_reviews SET state='pending',attempts=greatest(0,attempts-1),failure='budget_deferred',lease_until=NULL,retry_at=${retryAt}::timestamptz
-        WHERE lease_token=${token}::uuid AND state='running'`.execute(tx);
+      await lockWebSources(tx);
+      const deferred = await sql<{
+        lead_id: string;
+      }>`UPDATE web_lead_reviews SET state='pending',attempts=greatest(0,attempts-1),failure='budget_deferred',lease_until=NULL,retry_at=${retryAt}::timestamptz
+        WHERE lease_token=${token}::uuid AND state='running' RETURNING lead_id`.execute(
+        tx,
+      );
+      await supersedeDeferredReviews(
+        tx,
+        deferred.rows.map((row) => row.lead_id),
+      );
       const attempt = await sql<{
         started_at: Date;
       }>`UPDATE web_lead_review_attempts SET state='deferred',finished_at=now(),failure='budget_deferred'

@@ -11,6 +11,25 @@ import {
   PUBLIC_DOCUMENT_VERSION,
 } from "./discovery-identities.js";
 
+/** Retires only unsent source work for obsolete captures under the shared source lock. Keep the input and attempt history for audit. */
+export async function supersedeDeferredReviews(
+  tx: Kysely<ScoutAlertDatabase>,
+  leadIds: string[],
+): Promise<void> {
+  if (!leadIds.length) {
+    return;
+  }
+  await sql`UPDATE web_lead_reviews r
+    SET state='failed',failure='source_superseded',retry_at=NULL,lease_token=NULL
+    FROM web_discovery_leads l
+    WHERE r.lead_id=l.id AND r.lead_id=ANY(${leadIds}::text[])
+      AND r.state='pending' AND r.failure='budget_deferred'
+      AND r.input->>'scope'='source' AND r.lease_until IS NULL AND r.result IS NULL
+      AND (l.content_status<>'fetched' OR r.input->>'documentFingerprint' IS DISTINCT FROM l.document->>'fingerprint')`.execute(
+    tx,
+  );
+}
+
 /** Applies public observations and evidence inside the coordinator's explicit current-revision transaction. */
 export class PostgresDiscoveryLeadRepository {
   /** Receives the same transaction as case acceptance; no independent connection is opened. */
@@ -126,9 +145,10 @@ export class PostgresDiscoveryLeadRepository {
     const current = await sql<{
       checked_at: Date | null;
       native: boolean;
-    }>`SELECT checked_at,document->'nativePost' IS NOT NULL AS native FROM web_discovery_leads WHERE id=${leadId} FOR UPDATE`.execute(
-      this.tx,
-    );
+      changed: boolean;
+    }>`SELECT checked_at,document->'nativePost' IS NOT NULL AS native,
+      document->>'fingerprint' IS DISTINCT FROM ${result.fingerprint} OR content_status<>${result.status} AS changed
+      FROM web_discovery_leads WHERE id=${leadId} FOR UPDATE`.execute(this.tx);
 
     if (
       !current.rows.length ||
@@ -145,5 +165,8 @@ export class PostgresDiscoveryLeadRepository {
     await sql`UPDATE web_discovery_leads SET checked_at=${result.checkedAt}::timestamptz,content_status=${result.status},review_key=CASE WHEN document->>'fingerprint' IS DISTINCT FROM ${result.fingerprint} OR content_status<>${result.status} THEN NULL ELSE review_key END,document=${JSON.stringify(result)}::jsonb WHERE id=${leadId}`.execute(
       this.tx,
     );
+    if (current.rows[0]!.changed) {
+      await supersedeDeferredReviews(this.tx, [leadId]);
+    }
   }
 }

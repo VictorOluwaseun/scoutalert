@@ -282,6 +282,67 @@ describe.skipIf(!enabled)("continuous shared source monitoring", () => {
     );
   }
 
+  it("supersedes deferred versions on change, including late deferrals, and can review returning evidence", async () => {
+    const request = await fixture();
+    const repository = new PostgresLeadReviewRepository(db, 100, 10_000_000);
+    const lead = identity(sourceUrl);
+    const retryAt = new Date(Date.now() + 60_000).toISOString();
+    const config = "paced-source";
+    const capture = async (fingerprint: string) => {
+      const key = randomUUID();
+      const token = randomUUID();
+      const input = { kind: "document", url: sourceUrl };
+      await sql`INSERT INTO web_discovery_operations(key,provider,kind,input,state,lease_token,lease_until)
+        VALUES(${key},'public-documents','document',${JSON.stringify(input)}::jsonb,'running',${token}::uuid,now()+interval '1 minute')`.execute(
+        db,
+      );
+      await records.complete(key, token, {
+        ...document(sourceUrl, false),
+        fingerprint,
+      });
+    };
+    const pending = async () =>
+      (
+        await sql`SELECT input->>'documentFingerprint' AS version FROM web_lead_reviews
+      WHERE lead_id=${lead} AND state='pending' AND failure='budget_deferred'`.execute(
+          db,
+        )
+      ).rows;
+    const first = await repository.claim(request, config);
+    if (first.status !== "claimed") {
+      throw new Error("missing_initial_claim");
+    }
+    await repository.fail(first.token, "provider_unavailable", retryAt);
+    await capture("directory-text");
+    expect(await pending()).toEqual([{ version: "directory-text" }]);
+    await capture("new-version");
+    expect(await pending()).toEqual([]);
+
+    const late = await repository.claim(request, "new-policy");
+    if (late.status !== "claimed") {
+      throw new Error("missing_updated_claim");
+    }
+    await capture("directory-text");
+    await repository.fail(late.token, "provider_unavailable", retryAt);
+    expect(await pending()).toEqual([]);
+    const restored = await repository.claim(request, config);
+    if (restored.status !== "claimed") {
+      throw new Error("missing_restored_claim");
+    }
+    expect(restored.inputs[0]?.documentFingerprint).toBe("directory-text");
+    await repository.complete(
+      restored.token,
+      await provider.review(restored.inputs),
+    );
+    expect(
+      (
+        await sql`SELECT state,failure,attempts FROM web_lead_reviews WHERE lead_id=${lead} AND configuration=${config}`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([{ state: "ready", failure: null, attempts: 1 }]);
+  });
+
   it("discovers a new linked posting, shares source review across owners, matches privately and sends each recipient once", async () => {
     const started = performance.now();
     const first = await fixture();
