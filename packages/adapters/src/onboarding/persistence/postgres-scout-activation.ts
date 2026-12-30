@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { ScoutCatalogRepository, ScoutCursor } from "@repo/core/scouts";
 import {
   ActivatedScoutRepository,
@@ -105,7 +105,9 @@ export class PostgresActivatedScoutRepository
         "scouts.id",
         "scouts.name",
         "scouts.status",
-        "scouts.version",
+        sql<number>`greatest(scouts.version, notification_preferences.version)`.as(
+          "version",
+        ),
         "scouts.discovery_status",
         "scouts.activated_at",
         "scouts.search",

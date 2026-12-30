@@ -130,16 +130,6 @@ class PostgresScoutManagementRecords implements ScoutManagementRecords {
       .where("owner_id", "=", ownerId)
       .execute();
     await this.db
-      .updateTable("notification_preferences")
-      .set({
-        preferences: scout.alerts,
-        email_enabled: scout.alerts.consent,
-        version: sql`version+1`,
-      })
-      .where("scout_id", "=", scout.id)
-      .where("owner_id", "=", ownerId)
-      .execute();
-    await this.db
       .updateTable("discovery_runs")
       .set({ status: "cancelled", finished_at: at })
       .where("owner_id", "=", ownerId)
@@ -150,6 +140,20 @@ class PostgresScoutManagementRecords implements ScoutManagementRecords {
       .deleteFrom("scout_recommendations")
       .where("owner_id", "=", ownerId)
       .where("scout_id", "=", scout.id)
+      .execute();
+  }
+
+  /** Fences previously selected deliveries independently of the worker's search revision. */
+  async savePreferences(ownerId: string, scout: ManagedScout): Promise<void> {
+    await this.db
+      .updateTable("notification_preferences")
+      .set({
+        preferences: scout.alerts,
+        email_enabled: scout.alerts.consent,
+        version: scout.version,
+      })
+      .where("scout_id", "=", scout.id)
+      .where("owner_id", "=", ownerId)
       .execute();
   }
 

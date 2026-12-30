@@ -14,7 +14,7 @@ import type {
   SearchIssue,
 } from "../../onboarding/domain/search-draft.js";
 
-/** Current owner-approved state; version fences all edits, execution and recommendation publication. */
+/** Owner-editable snapshot. Its version fences changes to either the search or its delivery settings. */
 export interface ManagedScout extends ActivatedScout {
   version: number;
 }
@@ -22,6 +22,7 @@ export interface ManagedScout extends ActivatedScout {
 /** A confirmed command carries the revision actually reviewed by the person and a retry identity. */
 export type ScoutChange = { key: string; version: number } & (
   | { action: "update"; search: SearchDraft; alerts: ScoutAlerts }
+  | { action: "alerts"; alerts: ScoutAlerts }
   | { action: "pause" | "resume" }
 );
 
@@ -54,8 +55,10 @@ export interface ScoutManagementRecords {
   ): Promise<{ fingerprint: string; scout: ManagedScout } | null>;
   /** Locks the current scout and its preferences within this owner's scope. */
   find(ownerId: string, scoutId: string): Promise<ManagedScout | null>;
-  /** Writes revised state, preference revision and cancellation of superseded work atomically. */
+  /** Writes a new search revision and invalidates results from the superseded search. */
   save(ownerId: string, scout: ManagedScout, at: Date): Promise<void>;
+  /** Revises delivery eligibility without disturbing recommendations or in-flight discovery. */
+  savePreferences(ownerId: string, scout: ManagedScout): Promise<void>;
   /** Records the explicit alert choice confirmed by an edit, independently of pause/resume. */
   recordConsent(ownerId: string, scout: ManagedScout, at: Date): Promise<void>;
   /** Creates a unique durable refresh intent for the new active revision. */
@@ -96,7 +99,7 @@ export class ManageScout {
     private readonly betaPolicy?: BetaAccessPolicy,
   ) {}
 
-  /** Rejects stale edits and queues reassessment only for active revisions; retries return the original receipt. */
+  /** Rejects stale edits, preserves discovery for delivery changes and replays the original receipt on retry. */
   async execute(
     ownerId: string,
     scoutId: string,
@@ -128,11 +131,16 @@ export class ManageScout {
       }
 
       const search = input.action === "update" ? input.search : current.search;
+      const preferencesOnly =
+        input.action === "alerts" ||
+        (input.action === "update" && this.sameSearch(search, current.search));
       const scout: ManagedScout = {
         ...current,
         search,
-        name: search.name.trim() || `${search.target.trim()} scout`,
-        alerts: input.action === "update" ? input.alerts : current.alerts,
+        name: preferencesOnly
+          ? current.name
+          : search.name.trim() || `${search.target.trim()} scout`,
+        alerts: "alerts" in input ? input.alerts : current.alerts,
         status:
           input.action === "pause"
             ? "paused"
@@ -140,20 +148,23 @@ export class ManageScout {
               ? "active"
               : current.status,
         version: current.version + 1,
-        discovery: "pending",
+        discovery: preferencesOnly ? current.discovery : "pending",
       };
-      if (this.betaPolicy && scout.status === "active") {
+      if (!preferencesOnly && this.betaPolicy && scout.status === "active") {
         await admitBetaScout(records.beta, this.betaPolicy, ownerId, scoutId);
       }
 
       const at = this.now();
-      await records.save(ownerId, scout, at);
+      if (!preferencesOnly) {
+        await records.save(ownerId, scout, at);
+      }
+      await records.savePreferences(ownerId, scout);
 
-      if (input.action === "update") {
+      if ("alerts" in input) {
         await records.recordConsent(ownerId, scout, at);
       }
 
-      if (scout.status === "active") {
+      if (!preferencesOnly && scout.status === "active") {
         await records.requestDiscovery(ownerId, scout, at);
       }
 
@@ -163,8 +174,18 @@ export class ManageScout {
     });
   }
 
-  /** Reuses authoritative onboarding rules for a fully confirmed replacement brief and preferences. */
+  /** Full-form clients can submit the same flat search snapshot with a new delivery schedule. */
+  private sameSearch(left: SearchDraft, right: SearchDraft): boolean {
+    const fields = Object.keys({ ...left, ...right }) as (keyof SearchDraft)[];
+    return fields.every((field) => left[field] === right[field]);
+  }
+
+  /** Validates only the settings that the user submitted. */
   private validate(input: ScoutChange): void {
+    if (input.action === "alerts") {
+      validateScoutAlerts(input.alerts);
+      return;
+    }
     if (input.action !== "update") {
       return;
     }

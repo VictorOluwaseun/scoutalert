@@ -207,6 +207,86 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
       ]);
     });
 
+    it("preserves matches and an in-flight search through alert changes while fencing old deliveries and edits", async () => {
+      const id = await owner();
+      const scout = await activate(id);
+      const first = await recommend(id, scout);
+      const candidates = await deliveryCandidates(id);
+      expect(candidates).toHaveLength(1);
+      const running = await runs.begin({
+        ...first.request,
+        runId: randomUUID(),
+      });
+      expect(running).not.toBeNull();
+
+      const change: ScoutChange = {
+        key: randomUUID(),
+        version: scout.version,
+        action: "alerts",
+        alerts: { ...alerts, deliveryTime: "09:45" },
+      };
+      const saved = await manage.execute(id, scout.id, change);
+      expect(saved).toMatchObject({
+        version: 2,
+        discovery: "searching",
+        alerts: change.alerts,
+      });
+      expect(await manage.execute(id, scout.id, change)).toEqual(saved);
+      expect(await catalog.list(id)).toHaveLength(1);
+      expect(
+        await delivery.prepare(
+          id,
+          digestWindow(alerts, new Date())!,
+          candidates,
+        ),
+      ).toBeNull();
+      await expect(
+        manage.execute(id, scout.id, { ...change, key: randomUUID() }),
+      ).rejects.toMatchObject({ code: "scout_changed" });
+      await runs.complete(running!, [
+        { posting, assessment: assessPosting(search, posting)! },
+      ]);
+      expect(await records.find(id, scout.id)).toMatchObject({
+        discovery: "completed",
+        version: 2,
+      });
+      expect(await catalog.list(id)).toHaveLength(1);
+
+      const muted = await manage.execute(id, scout.id, {
+        action: "update",
+        version: saved.version,
+        key: randomUUID(),
+        search: scout.search,
+        alerts: { ...alerts, frequency: "dashboard", consent: false },
+      });
+      expect(muted).toMatchObject({ version: 3, discovery: "completed" });
+      expect(await deliveryCandidates(id)).toHaveLength(0);
+      expect(await catalog.list(id)).toHaveLength(1);
+      const events = await db
+        .selectFrom("outbox_events")
+        .select("id")
+        .where("aggregate_id", "=", scout.id)
+        .execute();
+      expect(events).toHaveLength(1);
+
+      const revised = await manage.execute(id, scout.id, {
+        action: "update",
+        version: muted.version,
+        key: randomUUID(),
+        search: { ...scout.search, target: "Different work" },
+        alerts: muted.alerts,
+      });
+      expect(revised).toMatchObject({ version: 4, discovery: "pending" });
+      expect(await catalog.list(id)).toHaveLength(0);
+      expect(
+        await runs.begin({
+          ...first.request,
+          version: revised.version,
+          runId: randomUUID(),
+        }),
+      ).not.toBeNull();
+    });
+
     it("rejects foreign IDs, stale simultaneous edits and altered idempotency payloads", async () => {
       const id = await owner();
       const other = await owner();

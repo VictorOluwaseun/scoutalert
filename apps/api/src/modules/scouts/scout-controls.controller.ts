@@ -33,6 +33,11 @@ const revision = {
 const changeSchema = z.discriminatedUnion('action', [
   z.strictObject({
     ...revision,
+    action: z.literal('alerts'),
+    alerts: scoutAlertsSchema,
+  }),
+  z.strictObject({
+    ...revision,
     action: z.literal('update'),
     search: searchReviewRequestSchema.shape.search,
     alerts: scoutAlertsSchema,
