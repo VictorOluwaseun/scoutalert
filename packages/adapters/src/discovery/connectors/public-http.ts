@@ -46,13 +46,23 @@ export class PublicHttpRepository {
       throw new Error("source_address_blocked");
     }
 
+    signal.throwIfAborted();
     const timeout = new AbortController();
     const addresses = await Promise.race([
       this.resolve(url.hostname, { all: true }),
-      delay(3_000, null, { signal: timeout.signal }).then(() => {
+      // The system resolver can queue several lookups on the home worker. The
+      // caller's whole-document deadline also applies while waiting for DNS.
+      delay(25_000, null, {
+        signal: AbortSignal.any([signal, timeout.signal]),
+      }).then(() => {
         throw new Error("source_dns_timeout");
       }),
-    ]).finally(() => timeout.abort());
+    ])
+      .catch((error: unknown) => {
+        signal.throwIfAborted();
+        throw error;
+      })
+      .finally(() => timeout.abort());
 
     if (
       !addresses.length ||

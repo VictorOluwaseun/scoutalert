@@ -108,6 +108,26 @@ describe("public discovery boundaries", () => {
       http.read("https://example.com/job", 1000, AbortSignal.timeout(2000)),
     ).rejects.toThrow("source_address_blocked");
   });
+  it("allows a slow system lookup to reach address validation and honours cancellation while DNS is pending", async () => {
+    const resolve = vi.fn(
+      () =>
+        new Promise<{ address: string; family: number }[]>((done) => {
+          setTimeout(() => done([{ address: "127.0.0.1", family: 4 }]), 3150);
+        }),
+    );
+    const http = new PublicHttpRepository(
+      resolve as unknown as ConstructorParameters<
+        typeof PublicHttpRepository
+      >[0],
+    );
+    const abort = new AbortController();
+    const cancelled = http.read("https://example.com/job", 1000, abort.signal);
+    abort.abort(new Error("capture_cancelled"));
+    await expect(cancelled).rejects.toThrow("capture_cancelled");
+    await expect(
+      http.read("https://example.com/job", 1000, AbortSignal.timeout(5000)),
+    ).rejects.toThrow("source_address_blocked");
+  });
   it("does not fetch pages denied by robots or follow redirected crawl policy", async () => {
     const read = vi.fn().mockResolvedValue({
       status: 200,
@@ -232,5 +252,30 @@ describe("public discovery boundaries", () => {
     await expect(
       provider.search(planDiscovery(brief, 1, 4).queries[0]!),
     ).rejects.toThrow();
+  });
+
+  it("drops opaque Google navigation links, keeps explicit destinations once and paginates by the raw result count", async () => {
+    const links = [
+      "https://www.google.com/goto?url=CAESawHEIkXX",
+      "https://www.google.com/url?q=https%3A%2F%2Fexample.org%2Fjobs%3Fid%3D2",
+      "https://example.org/jobs?id=2&utm_source=search",
+      "https://www.google.com/goto?url=https://127.0.0.1/job",
+      "https://www.google.com/goto?url=https://www.google.com/goto",
+      "https://other.org/url?q=https://example.org",
+    ];
+    const provider = new SerperSearchProvider(
+      "fixture",
+      { language: "en", country: "us", requestCostMicros: 1 },
+      async () => Response.json({ organic: links.map((link) => ({ link })) }),
+    );
+    const result = await provider.search({
+      ...planDiscovery(brief, 1, 4).queries[0]!,
+      limit: links.length,
+    });
+    expect(result.observations.map(({ url, rank }) => [url, rank])).toEqual([
+      ["https://example.org/jobs?id=2", 2],
+      ["https://other.org/url?q=https://example.org", 6],
+    ]);
+    expect(result.nextPage).toBe(2);
   });
 });
