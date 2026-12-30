@@ -2,55 +2,39 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Button, buttonVariants } from "@repo/ui/components/button";
 import { Icon } from "@repo/ui/components/icon";
 import { Brand } from "./components/brand";
 import { ScoutIllustration } from "./components/scout-illustration";
-import { ScoutSummary, DigestPreview } from "./components/scout-summary";
+import { ScoutSummary } from "./components/scout-summary";
 import { OpportunityPreview } from "./components/opportunity-preview";
-import {
-  GoalStep,
-  FocusStep,
-  PreferencesStep,
-  ReviewStep,
-} from "./steps/search-steps";
-import { AlertsStep, EmailStep, VerifyStep } from "./steps/setup-steps";
+import { FocusStep, PreferencesStep, ReviewStep } from "./steps/search-steps";
+import { QuickBrief } from "./steps/quick-brief";
+import { AccountStep } from "./steps/account-step";
 import { useOnboarding } from "./use-onboarding";
 import { useAccountSetup } from "./use-account-setup";
+import { clearDraft } from "./draft-storage";
 import { reviewSearch } from "./search-review";
 import type { Stage } from "./types";
 import { scoutAlertSchedule } from "../scouts/scout-presentation";
 
-const stageIndex: Record<Stage, number> = {
-  goal: 0,
-  focus: 0,
-  preferences: 1,
-  review: 2,
-  explore: 2,
-  alerts: 3,
-  email: 4,
-  verify: 4,
-  ready: 5,
-};
 const backStages: Partial<Record<Stage, Stage>> = {
   focus: "goal",
-  preferences: "focus",
+  preferences: "goal",
   review: "preferences",
-  alerts: "review",
-  email: "alerts",
+  email: "goal",
   verify: "email",
   explore: "review",
 };
 const progress = [
-  { label: "Brief", stage: "goal" },
-  { label: "Preferences", stage: "preferences" },
-  { label: "Review", stage: "review" },
-  { label: "Alerts", stage: "alerts" },
-  { label: "Account", stage: "email" },
+  { label: "Your search", stage: "goal" },
+  { label: "Your account", stage: "email" },
 ] as const;
 
 /** Composes server-reviewed onboarding with shared identity, durable activation and honest discovery status. */
 export function OnboardingExperience() {
+  const router = useRouter();
   const accountSetup = useAccountSetup();
   const {
     draft,
@@ -64,7 +48,6 @@ export function OnboardingExperience() {
     navigate,
     goBack,
     markSearchReviewed,
-    start,
     discard,
   } = useOnboarding({
     loaded: accountSetup.loaded,
@@ -73,13 +56,17 @@ export function OnboardingExperience() {
   });
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
+  const [changingAddress, setChangingAddress] = useState(false);
+  const challengeEmail =
+    !accountSetup.account && !changingAddress
+      ? accountSetup.challenge?.email
+      : undefined;
   const [guest, setGuest] = useState(true);
   const [reviewBusy, setReviewBusy] = useState(false);
   const reviewPending = useRef(false);
   const latestDraft = useRef(draft);
   const helpDialog = useRef<HTMLDialogElement>(null);
   const discardDialog = useRef<HTMLDialogElement>(null);
-  const currentIndex = stageIndex[stage];
 
   useLayoutEffect(() => {
     latestDraft.current = draft;
@@ -95,6 +82,12 @@ export function OnboardingExperience() {
       ?.focus({ preventScroll: true });
   }, [routeReady, stage]);
 
+  useEffect(() => {
+    if (challengeEmail && (stage === "email" || stage === "verify")) {
+      document.getElementById("verification-code")?.focus();
+    }
+  }, [challengeEmail, stage, routeReady]);
+
   /** Confirms the target scope and keeps a default name editable in review. */
   function confirmFocus() {
     if (!draft.target.trim()) {
@@ -106,11 +99,31 @@ export function OnboardingExperience() {
       return;
     }
 
+    update({ workTypeChosen: true });
     navigate("preferences");
   }
 
-  /** Requests the API's deterministic search check before showing the editable review. */
-  async function confirmPreferences() {
+  /** Checks the exact visible brief before activation or account verification. */
+  async function confirmBrief(fromPreferences = false) {
+    if (!draft.goal.trim() || !draft.target.trim() || !draft.workTypeChosen) {
+      const field = !draft.goal.trim()
+        ? "goal"
+        : !draft.workTypeChosen
+          ? "brief-category"
+          : "target";
+      setError(
+        field === "goal"
+          ? "Describe the work you want to find."
+          : field === "brief-category"
+            ? "Choose a work type so we search in the right places."
+            : "Add a role or service.",
+      );
+      const control = document.getElementById(field);
+      control?.closest("details")?.setAttribute("open", "");
+      control?.focus();
+      return;
+    }
+
     if (reviewPending.current) {
       return;
     }
@@ -135,14 +148,25 @@ export function OnboardingExperience() {
       }
 
       markSearchReviewed();
-      navigate("review");
+
+      if (fromPreferences) {
+        navigate("goal");
+        return;
+      }
+
+      if (accountSetup.account) {
+        await saveConfirmedScout();
+        return;
+      }
+
+      navigate("email");
     } finally {
       reviewPending.current = false;
       setReviewBusy(false);
     }
   }
 
-  /** Moves the approved brief into notification setup, preserving any guest exploration edits. */
+  /** Moves the reviewed search directly to the account screen, preserving guest exploration edits. */
   function confirmReview() {
     if (!draft.target.trim()) {
       navigate("focus");
@@ -154,76 +178,18 @@ export function OnboardingExperience() {
       update({ name: `${draft.target.trim()} scout` });
     }
 
-    navigate("alerts");
-  }
-
-  /** Checks visible scheduling choices and separate alert consent before account setup. */
-  function confirmAlerts() {
-    if (draft.frequency !== "dashboard" && !draft.alertConsent) {
-      setError(
-        "Choose to receive opportunity alerts, or select dashboard only.",
-      );
-
-      return;
-    }
-
-    if (draft.frequency === "dashboard") {
-      navigate("email");
-
-      return;
-    }
-
-    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(draft.deliveryTime)) {
-      setError("Choose a delivery time.");
-      document.getElementById("delivery-time")?.focus();
-
-      return;
-    }
-
-    if (
-      draft.promptAlerts &&
-      (![draft.quietStart, draft.quietEnd].every((value) =>
-        /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value),
-      ) ||
-        draft.quietStart === draft.quietEnd)
-    ) {
-      setError("Choose different start and end times for quiet hours.");
-      document.getElementById("quiet-start")?.focus();
-
-      return;
-    }
-
-    try {
-      new Intl.DateTimeFormat("en", { timeZone: draft.timezone }).format();
-    } catch {
-      setError(
-        "Choose a valid timezone, such as Africa/Lagos or Europe/London.",
-      );
-      document.getElementById("timezone")?.focus();
-
-      return;
-    }
-
     navigate("email");
   }
 
-  /** Saves a confirmed scout under the shared verified account, with explicit consent validation. */
+  /** Starts the scout with the schedule shown alongside the activation button. */
   async function saveConfirmedScout() {
-    if (draft.frequency !== "dashboard" && !draft.alertConsent) {
-      navigate("alerts");
-      setError("Confirm opportunity alerts again, or choose dashboard only.");
-
-      return;
-    }
-
     const receipt = await accountSetup.activate(draft);
 
-    if (!receipt) {
-      return;
+    if (receipt) {
+      clearDraft();
+      router.replace("/dashboard");
+      router.refresh();
     }
-
-    setGuest(false);
-    navigate("ready", receipt.id);
   }
 
   /** Shows inline email feedback before requesting a code; an existing session saves directly. */
@@ -260,7 +226,7 @@ export function OnboardingExperience() {
     }
 
     setCode("");
-    navigate("verify");
+    setChangingAddress(false);
   }
 
   /** Checks code completeness inline before inbox verification; scout saving remains independently retryable. */
@@ -305,10 +271,19 @@ export function OnboardingExperience() {
     setEmail("");
     setCode("");
     setGuest(true);
+    setChangingAddress(true);
     discard();
   }
 
+  /** Clears both local validation and the preceding identity error on a new input. */
+  function clearErrors() {
+    setError("");
+    accountSetup.clearError();
+  }
+
   const common = { draft, update, error };
+  const isAccount = stage === "email" || stage === "verify";
+  const progressIndex = isAccount ? 1 : 0;
   const isEntry = stage === "goal";
   const isReady = stage === "ready";
   const isExploring = stage === "explore";
@@ -362,21 +337,21 @@ export function OnboardingExperience() {
               <li
                 key={item.stage}
                 data-state={
-                  index < currentIndex
+                  index < progressIndex
                     ? "complete"
-                    : index === currentIndex
+                    : index === progressIndex
                       ? "current"
                       : "upcoming"
                 }
               >
                 <button
                   type="button"
-                  disabled={index >= currentIndex || accountSetup.busy}
-                  aria-current={index === currentIndex ? "step" : undefined}
+                  disabled={index >= progressIndex || accountSetup.busy}
+                  aria-current={index === progressIndex ? "step" : undefined}
                   onClick={() => navigate(item.stage)}
                 >
                   <span className="scout-progress-mark">
-                    {index < currentIndex ? (
+                    {index < progressIndex ? (
                       <Icon name="check" size={12} />
                     ) : (
                       index + 1
@@ -409,13 +384,28 @@ export function OnboardingExperience() {
             </button>
           )}
           {stage === "goal" && (
-            <GoalStep {...common} loaded={loaded} next={start} />
+            <QuickBrief
+              {...common}
+              error={error || accountSetup.error}
+              next={() => void confirmBrief()}
+              advanced={() => {
+                if (!draft.workTypeChosen) {
+                  setError("Choose a work type first.");
+                  document.getElementById("brief-category")?.focus();
+                  return;
+                }
+                navigate("preferences");
+              }}
+              signedIn={Boolean(accountSetup.account)}
+              saving={accountSetup.busy}
+              busy={!loaded || reviewBusy || accountSetup.busy}
+            />
           )}
           {stage === "focus" && <FocusStep {...common} next={confirmFocus} />}
           {stage === "preferences" && (
             <PreferencesStep
               {...common}
-              next={confirmPreferences}
+              next={() => void confirmBrief(true)}
               pending={reviewBusy}
             />
           )}
@@ -430,41 +420,33 @@ export function OnboardingExperience() {
               }}
             />
           )}
-          {stage === "alerts" && (
-            <AlertsStep {...common} next={confirmAlerts} />
-          )}
-          {stage === "email" && (
-            <EmailStep
+          {isAccount && (
+            <AccountStep
+              draft={draft}
               email={email}
               setEmail={(value) => {
                 setEmail(value);
-                setError("");
-                accountSetup.clearError();
+                clearErrors();
               }}
-              next={requestVerification}
-              error={error || accountSetup.error}
-              pending={accountSetup.busy}
-              accountEmail={accountSetup.account?.email}
-              signOut={() => {
-                void accountSetup.signOut();
-              }}
-            />
-          )}
-          {stage === "verify" && (
-            <VerifyStep
-              email={accountSetup.challenge?.email ?? email}
               code={code}
               setCode={(value) => {
                 setCode(value);
-                setError("");
-                accountSetup.clearError();
+                clearErrors();
               }}
-              next={verifyAndSave}
-              changeEmail={() => navigate("email")}
+              accountEmail={accountSetup.account?.email}
+              challengeEmail={challengeEmail}
+              next={challengeEmail ? verifyAndSave : requestVerification}
+              error={error || accountSetup.error}
+              busy={accountSetup.busy}
               resend={resendCode}
               resendSeconds={accountSetup.resendSeconds}
-              pending={accountSetup.busy}
-              error={error || accountSetup.error}
+              changeEmail={() => {
+                setEmail(challengeEmail ?? "");
+                setCode("");
+                setChangingAddress(true);
+                clearErrors();
+              }}
+              signOut={() => void accountSetup.signOut()}
             />
           )}
           {isExploring && (
@@ -535,16 +517,9 @@ export function OnboardingExperience() {
           )}
         </div>
         {isEntry && <ScoutIllustration />}
-        {!isEntry && !isReady && !isExploring && stage !== "alerts" && (
-          <ScoutSummary draft={draft} />
+        {!isEntry && !isReady && (
+          <ScoutSummary draft={draft} showExample={!isAccount} />
         )}
-        {stage === "alerts" && draft.frequency !== "dashboard" && (
-          <DigestPreview draft={draft} />
-        )}
-        {stage === "alerts" && draft.frequency === "dashboard" && (
-          <ScoutSummary draft={draft} />
-        )}
-        {isExploring && <ScoutSummary draft={draft} />}
       </main>
       <footer className="scout-footer">
         <span>
@@ -599,22 +574,25 @@ export function OnboardingExperience() {
             <p>A job, contract, or client project. Start in your own words.</p>
           </li>
           <li>
-            <strong>Make the details yours.</strong>
-            <p>Confirm your preferences and keep unknowns visible.</p>
+            <strong>Start your scout.</strong>
+            <p>
+              Verify your email if you’re new. Your scout emails new matches as
+              soon as it finds them. Your daily digest covers remaining matches
+              and can remind you once about each open opportunity.
+            </p>
           </li>
           <li>
-            <strong>Choose your rhythm.</strong>
+            <strong>Adjust it from your dashboard.</strong>
             <p>
-              Explore first, then decide how you’d like to hear about
-              opportunities.
+              Use Edit search to refine the work you want or Alert settings to
+              change when you hear from us.
             </p>
           </li>
         </ol>
         <p className="scout-dialog-note">
-          Save your scout to search connected job boards and client-project
-          sources. Your dashboard shows matches, supporting details and anything
-          still unconfirmed. Emails follow your alert choices. Example
-          opportunities are fictional.
+          Your scout checks connected job boards and client-project sources.
+          Your dashboard shows what matched and which details still need
+          checking.
         </p>
         <Button onClick={() => helpDialog.current?.close()}>
           Let’s give it a try

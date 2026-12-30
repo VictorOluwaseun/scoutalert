@@ -2,9 +2,9 @@ import type { ScoutDraft } from "./types";
 
 type ReviewOutcome = { ready: true } | { ready: false; message: string };
 
-/** Sends only explicit search answers for server review; contact and alert consent stay local. */
-export async function reviewSearch(draft: ScoutDraft): Promise<ReviewOutcome> {
-  const search = {
+/** Whitelists the same search answers for review and activation, excluding presentation state. */
+export function searchAnswers(draft: ScoutDraft) {
+  return {
     goal: draft.goal,
     category: draft.category,
     target: draft.target,
@@ -23,7 +23,11 @@ export async function reviewSearch(draft: ScoutDraft): Promise<ReviewOutcome> {
     unknownEligibility: draft.unknownEligibility,
     undisclosedPay: draft.undisclosedPay,
   };
+}
 
+/** Sends the displayed search answers to the authoritative review use case. */
+export async function reviewSearch(draft: ScoutDraft): Promise<ReviewOutcome> {
+  const search = searchAnswers(draft);
   try {
     const response = await fetch("/api/onboarding/review", {
       method: "POST",

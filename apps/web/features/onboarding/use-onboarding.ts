@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { loadDraft, saveDraft } from "./draft-storage";
 import { createDraft, type ScoutDraft, type Stage } from "./types";
-import { exampleDetails } from "./fixtures";
 import { accessibleStage, routeForStage, stageFromRoute } from "./stage-route";
 import { reviewSearch } from "./search-review";
 
@@ -52,8 +51,21 @@ export function useOnboarding(contact: {
   useEffect(() => {
     let cancelled = false;
     void loadDraft(freshStart.current).then(async (restored) => {
+      if (cancelled) {
+        return;
+      }
+
+      const initial = initialHasStep.current
+        ? (initialRequestedStage.current ?? "goal")
+        : restored.stage;
+      const needsReview = ["review", "explore", "email", "verify"].includes(
+        initial,
+      );
       const review =
-        restored.draft.goal.trim() && restored.draft.target.trim()
+        needsReview &&
+        restored.draft.workTypeChosen &&
+        restored.draft.goal.trim() &&
+        restored.draft.target.trim()
           ? await reviewSearch(restored.draft)
           : null;
 
@@ -65,9 +77,6 @@ export function useOnboarding(contact: {
       setDraft(restored.draft);
       setStorageAvailable(restored.available);
       setLoaded(true);
-      const initial = initialHasStep.current
-        ? (initialRequestedStage.current ?? "goal")
-        : restored.stage;
       // Identity restoration may still be pending; the later effect enforces contact access.
       const safeStage = accessibleStage(
         restored.draft,
@@ -130,7 +139,7 @@ export function useOnboarding(contact: {
   ]);
 
   useEffect(() => {
-    if (!loaded) {
+    if (!loaded || !contact.loaded || contact.saved || stage === "ready") {
       return;
     }
 
@@ -162,6 +171,7 @@ export function useOnboarding(contact: {
     draft,
     stage,
     loaded,
+    contact.loaded,
     contact.challenge,
     contact.saved,
     pendingResume,
@@ -208,28 +218,10 @@ export function useOnboarding(contact: {
     setSearchReviewed(true);
   }
 
-  /** Validates an opening request and seeds only known example text; this is not AI interpretation. */
-  function start() {
-    if (!draft.goal.trim()) {
-      setError("Tell your scout a little about what you're looking for.");
-
-      return;
-    }
-
-    if (draft.goal.length > 4000) {
-      setError("Keep your brief to 4,000 characters or fewer.");
-
-      return;
-    }
-
-    update(exampleDetails(draft.goal));
-    navigate("focus");
-  }
-
   /** Resets the local draft after confirmation; persistence removes the empty snapshot. */
   function discard() {
     const empty = createDraft();
-    empty.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+    empty.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     setSearchReviewed(false);
     setPendingResume(null);
     hasPushedStep.current = false;
@@ -257,7 +249,6 @@ export function useOnboarding(contact: {
     navigate,
     goBack,
     markSearchReviewed,
-    start,
     discard,
   };
 }

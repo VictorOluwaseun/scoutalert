@@ -3,7 +3,6 @@ export type Stage =
   | "focus"
   | "preferences"
   | "review"
-  | "alerts"
   | "email"
   | "verify"
   | "ready"
@@ -16,6 +15,8 @@ export type Frequency = "daily" | "weekly" | "dashboard";
 export interface ScoutDraft {
   goal: string;
   category: Category;
+  /** An editable work type is available, either suggested by the brief or chosen explicitly. */
+  workTypeChosen: boolean;
   target: string;
   name: string;
   arrangement: Arrangement;
@@ -35,10 +36,6 @@ export interface ScoutDraft {
   timezone: string;
   deliveryTime: string;
   weekday: string;
-  promptAlerts: boolean;
-  quietStart: string;
-  quietEnd: string;
-  alertConsent: boolean;
 }
 
 export interface StepProps {
@@ -50,11 +47,12 @@ export interface StepProps {
   error: string;
 }
 
-/** Creates a fresh editable brief without assuming residence, eligibility, or consent. */
+/** Suggests daily delivery for a new scout. Nothing is scheduled until activation. */
 export function createDraft(): ScoutDraft {
   return {
     goal: "",
     category: "employment",
+    workTypeChosen: false,
     target: "",
     name: "",
     arrangement: "unknown",
@@ -74,9 +72,5 @@ export function createDraft(): ScoutDraft {
     timezone: "",
     deliveryTime: "08:00",
     weekday: "Monday",
-    promptAlerts: false,
-    quietStart: "20:00",
-    quietEnd: "08:00",
-    alertConsent: false,
   };
 }

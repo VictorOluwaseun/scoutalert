@@ -1,4 +1,5 @@
 import { createDraft, type ScoutDraft, type Stage } from "./types";
+import { briefPayPeriod, suggestBrief } from "./brief-suggestions";
 
 const key = "scoutalert:onboarding-preview:v1";
 const lifetime = 7 * 24 * 60 * 60 * 1000;
@@ -7,7 +8,7 @@ const restorableStages: Stage[] = [
   "focus",
   "preferences",
   "review",
-  "alerts",
+  "email",
 ];
 const enumValues = {
   category: ["employment", "contracts", "services"],
@@ -28,14 +29,17 @@ const enumValues = {
   ],
 };
 
-/** Copies only known brief fields and excludes remembered consent or unexpected browser data. */
+/** Keeps the schedule but never restores consent flags or opts a draft into extra prompt emails. */
 function sanitizeDraft(draft: ScoutDraft): ScoutDraft {
   const fields = Object.keys(createDraft()) as (keyof ScoutDraft)[];
   const brief = Object.fromEntries(
     fields.map((field) => [field, draft[field] ?? createDraft()[field]]),
   ) as unknown as ScoutDraft;
 
-  return { ...brief, alertConsent: false };
+  return {
+    ...brief,
+    workTypeChosen: draft.workTypeChosen ?? Boolean(draft.target.trim()),
+  };
 }
 
 /** Restores editable progress only when the brief has enough information for that screen. */
@@ -46,10 +50,10 @@ function restoreStage(draft: ScoutDraft, storedStage: unknown): Stage {
 
   const stage = restorableStages.includes(storedStage as Stage)
     ? (storedStage as Stage)
-    : "review";
+    : "email";
 
   if (stage !== "goal" && !draft.target.trim()) {
-    return "focus";
+    return "goal";
   }
 
   return stage;
@@ -74,8 +78,7 @@ function isDraft(value: unknown): value is ScoutDraft {
   const validTypes = Object.entries(createDraft()).every(
     ([field, fallback]) =>
       ([
-        "quietStart",
-        "quietEnd",
+        "workTypeChosen",
         "authorizationLocations",
         "sponsorshipNeed",
         "authorizationConfirmed",
@@ -98,6 +101,16 @@ function isDraft(value: unknown): value is ScoutDraft {
   return validTypes && validEnums && validAuthorization && withinLimits;
 }
 
+/** Removes the editable brief after activation or an explicit discard, tolerating unavailable storage. */
+export function clearDraft(): boolean {
+  try {
+    localStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Restores an expiring draft, or clears only the brief for an explicit fresh start; blocked storage stays usable. */
 export async function loadDraft(freshStart = false): Promise<{
   draft: ScoutDraft;
@@ -105,7 +118,7 @@ export async function loadDraft(freshStart = false): Promise<{
   available: boolean;
 }> {
   const fresh = createDraft();
-  fresh.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+  fresh.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
   try {
     if (freshStart) {
@@ -144,9 +157,29 @@ export async function loadDraft(freshStart = false): Promise<{
       return { draft: fresh, stage: "goal", available: true };
     }
 
+    const draft = sanitizeDraft(snapshot.draft);
+    draft.timezone ||= fresh.timezone;
+    if (
+      snapshot.draft.workTypeChosen === undefined &&
+      !draft.target &&
+      draft.goal.trim()
+    ) {
+      const suggestion = suggestBrief(draft.goal);
+      draft.target = suggestion.target;
+      draft.category = suggestion.category ?? draft.category;
+      draft.payPeriod = briefPayPeriod(draft, suggestion.category);
+      draft.workTypeChosen = Boolean(suggestion.category);
+      const inferArrangement = draft.arrangement === "unknown";
+      draft.arrangement = inferArrangement
+        ? suggestion.arrangement
+        : draft.arrangement;
+      draft.arrangementRequired = inferArrangement
+        ? suggestion.arrangementRequired
+        : draft.arrangementRequired;
+    }
     return {
-      draft: sanitizeDraft(snapshot.draft),
-      stage: restoreStage(snapshot.draft, snapshot.stage),
+      draft,
+      stage: restoreStage(draft, snapshot.stage),
       available: true,
     };
   } catch {
@@ -159,14 +192,12 @@ export async function saveDraft(
   draft: ScoutDraft,
   stage: Stage,
 ): Promise<boolean> {
+  if (!draft.goal.trim()) {
+    return clearDraft();
+  }
+
   try {
-    if (!draft.goal.trim()) {
-      localStorage.removeItem(key);
-
-      return true;
-    }
-
-    const safeStage = restorableStages.includes(stage) ? stage : "review";
+    const safeStage = restorableStages.includes(stage) ? stage : "email";
     localStorage.setItem(
       key,
       JSON.stringify({

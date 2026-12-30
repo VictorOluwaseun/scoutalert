@@ -174,13 +174,16 @@
   border-radius: 50%;
 }
 .scout-goal-form {
-  margin-top: 30px;
+  margin-top: 36px;
 }
 .scout-goal-form > label {
   font-size: 16px;
   font-weight: 650;
   display: block;
-  margin-bottom: 10px;
+  margin-bottom: 14px;
+}
+.scout-goal-form > .scout-form-actions {
+  margin-top: 20px;
 }
 .scout-prompt-box {
   border: 1px solid var(--border);
@@ -211,6 +214,42 @@
 .scout-prompt-box textarea::placeholder {
   color: var(--scout-placeholder);
   opacity: 1;
+}
+.scout-quick-summary {
+  margin: 16px 0;
+  padding: 0 0 0 16px;
+  border-left: 3px solid var(--accent);
+}
+.scout-brief-line,
+.scout-account-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.scout-brief-line {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.scout-brief-line svg {
+  flex: none;
+}
+.scout-quick-summary summary {
+  cursor: pointer;
+  padding: 8px 0;
+  font-size: 15px;
+}
+.scout-quick-fields {
+  display: grid;
+  gap: 14px;
+  padding: 8px 0;
+}
+.scout-quick-summary > .scout-field {
+  margin-bottom: 12px;
+}
+.scout-account-actions {
+  flex-wrap: wrap;
+  margin-top: 14px;
+  gap: 12px 24px;
 }
 .scout-prompt-actions {
   flex-wrap: wrap;
@@ -972,138 +1011,6 @@ textarea.scout-input {
   gap: 7px;
   flex-wrap: wrap;
 }
-.scout-frequency-options {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 9px;
-}
-.scout-frequency-options .scout-choice {
-  padding: 17px 13px;
-  align-items: flex-start;
-  gap: 6px;
-}
-.scout-frequency-options .scout-choice-copy strong {
-  font-size: 16px;
-}
-.scout-frequency-options .scout-choice-copy > span {
-  font-size: 16px;
-}
-.scout-frequency-options .scout-radio-mark {
-  width: 14px;
-  height: 14px;
-  margin-top: 1px;
-}
-.scout-notification-option {
-  display: flex;
-  gap: 12px;
-  padding: 18px 0;
-  border-block: 1px solid var(--border);
-  align-items: center;
-}
-.scout-notification-option > span:nth-child(2) {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.scout-notification-option strong {
-  font-size: 16px;
-  font-weight: 550;
-}
-.scout-notification-option > span > span {
-  font-size: 16px;
-  color: var(--muted-foreground);
-  line-height: 1.6;
-}
-.scout-notification-option input {
-  margin-left: auto;
-}
-.scout-consent {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  font-size: 16px;
-  line-height: 1.7;
-  color: var(--muted-foreground);
-}
-.scout-consent input {
-  margin-top: 3px;
-}
-.scout-digest-preview {
-  margin-top: 65px;
-}
-.scout-digest-label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 15px;
-  color: var(--muted-foreground);
-  margin-bottom: 16px;
-}
-.scout-digest-label > span {
-  margin-left: auto;
-  border: 1px solid var(--border);
-  font-size: 15px;
-  padding: 2px 7px;
-  border-radius: 4px;
-}
-.scout-digest-paper {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 25px;
-}
-.scout-digest-brand {
-  color: var(--foreground);
-  font-weight: 650;
-  letter-spacing: -0.3px;
-  font-size: 15px;
-}
-.scout-digest-paper h2 {
-  font-family: var(--font-manrope), Arial, sans-serif;
-  font-size: 25px;
-  line-height: 1.25;
-  font-weight: 700;
-  margin: 23px 0 12px;
-  letter-spacing: -0.6px;
-}
-.scout-digest-paper > p {
-  font-size: 16px;
-  line-height: 1.7;
-  color: var(--muted-foreground);
-}
-.scout-digest-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  border-top: 1px solid var(--border);
-  padding: 18px 0;
-}
-.scout-digest-item .scout-company-avatar {
-  width: 31px;
-  height: 31px;
-  font-size: 16px;
-  border-radius: 7px;
-}
-.scout-digest-item > div {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.scout-digest-item strong {
-  font-size: 15px;
-  font-weight: 500;
-}
-.scout-digest-item > div > span {
-  font-size: 15px;
-  color: var(--muted-foreground);
-}
-.scout-digest-foot {
-  border-top: 1px solid var(--border);
-  padding-top: 17px;
-  font-size: 15px;
-  line-height: 1.6;
-  color: var(--muted-foreground);
-}
 .scout-contact-step {
   max-width: 515px;
 }
@@ -1572,12 +1479,6 @@ textarea.scout-input {
   .scout-entry-layout {
     gap: 28px;
   }
-  .scout-frequency-options {
-    grid-template-columns: 1fr;
-  }
-  .scout-frequency-options .scout-choice {
-    align-items: center;
-  }
 }
 @media (max-width: 760px) {
   .scout-header,
@@ -1631,7 +1532,7 @@ textarea.scout-input {
     font-size: 17px;
   }
   .scout-goal-form {
-    margin-top: 25px;
+    margin-top: 30px;
   }
   .scout-examples > div {
     grid-template-columns: 1fr;
@@ -1790,15 +1691,6 @@ textarea.scout-input {
   .scout-review-sheet {
     padding: 19px;
   }
-  .scout-digest-preview {
-    margin: 0;
-  }
-  .scout-digest-paper {
-    max-width: 390px;
-  }
-  .scout-digest-label {
-    max-width: 390px;
-  }
   .scout-contact-step {
     max-width: none;
   }
@@ -1887,10 +1779,6 @@ textarea.scout-input {
     scroll-behavior: auto !important;
     animation: none !important;
   }
-}
-
-.scout-quiet-hours > .scout-subtle {
-  margin: 0 0 18px;
 }
 
 /* Explicit spacing keeps confirmation text clear of native select controls in both forms. */

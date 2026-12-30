@@ -59,9 +59,9 @@ Console ownership and submission are separate from the repository changes.
 
 Presentation components, the draft view model, fixtures, and browser draft recovery live in `features/onboarding`. Reusable visual primitives live in `packages/ui`; route entry points remain in `app`.
 
-Email/code screens use real Mailpit codes; sessions stay in HttpOnly cookies. Scout saving, configured Greenhouse/Freelancer discovery and scheduled Mailpit digests are connected. Results identify their sources and unresolved fit criteria.
+The account screen requests and verifies a code from the configured email provider. Sessions use HttpOnly cookies. Scout saving, configured Greenhouse/Freelancer discovery and scheduled Mailpit digests are connected. Results identify their sources and unresolved fit criteria.
 
-The completion action opens [the dashboard](http://localhost:3030/dashboard), which server-renders account-owned scouts, confirmed briefs, alert choices, current discovery status and real opportunity evidence. Returning users can use `/sign-in` without repeating onboarding. The optional `/dashboard/examples` preview remains fictional. Read [the dashboard notes](features/scouts/README.md) for ownership, paging and UI boundaries.
+Activation opens [the dashboard](http://localhost:3030/dashboard), which server-renders account-owned scouts, confirmed briefs, alert choices, current discovery status and real opportunity evidence. Returning users can use `/sign-in` without repeating onboarding. The optional `/dashboard/examples` preview remains fictional. Read [the dashboard notes](features/scouts/README.md) for ownership, paging and UI boundaries.
 
 Read [the onboarding notes](features/onboarding/README.md) for the flow, preview boundaries, and verification checklist.
 

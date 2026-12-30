@@ -6,7 +6,6 @@ const stages: readonly Stage[] = [
   "preferences",
   "review",
   "explore",
-  "alerts",
   "email",
   "verify",
   "ready",
@@ -16,6 +15,10 @@ const stages: readonly Stage[] = [
 export function stageFromRoute(value: string | null): Stage | null {
   if (value === null) {
     return "goal";
+  }
+
+  if (value === "alerts") {
+    return "email";
   }
 
   return stages.includes(value as Stage) ? (value as Stage) : null;
@@ -32,7 +35,7 @@ export function routeForStage(stage: Stage, scoutId?: string): string {
 
 /** Limits URL navigation to steps supported by the current answers and review check. */
 export function accessibleStage(
-  draft: { goal: string; target: string },
+  draft: { goal: string; target: string; workTypeChosen: boolean },
   stage: Stage,
   reviewed: boolean,
   contact: { challenge: boolean; saved: boolean } = {
@@ -52,8 +55,8 @@ export function accessibleStage(
     return stage;
   }
 
-  if (!draft.target.trim()) {
-    return "focus";
+  if (!draft.target.trim() || !draft.workTypeChosen) {
+    return "goal";
   }
 
   if (stage === "verify" && reviewed && !contact.challenge) {
@@ -68,5 +71,5 @@ export function accessibleStage(
     return stage;
   }
 
-  return "preferences";
+  return "goal";
 }

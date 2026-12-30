@@ -1,4 +1,5 @@
 import type { ScoutDraft } from "./types";
+import { searchAnswers } from "./search-review";
 import {
   AccountRequestError,
   sendAccountRequest,
@@ -29,33 +30,24 @@ function requireSavedScout(value: unknown): SavedScout {
   return scout;
 }
 
-/** Maps explicit confirmed answers into the server's activation transport schema. */
+/** Starting the scout confirms its displayed schedule. Dashboard-only never grants email permission. */
 export function activationPayload(draft: ScoutDraft, key: string) {
-  const {
-    frequency,
-    timezone,
-    deliveryTime,
-    weekday,
-    promptAlerts,
-    quietStart,
-    quietEnd,
-    alertConsent,
-    ...search
-  } = draft;
+  const { frequency, timezone, deliveryTime, weekday } = draft;
+  const emailEnabled = frequency !== "dashboard";
 
   return {
     key,
-    search,
+    search: searchAnswers(draft),
     confirmed: true,
     alerts: {
       frequency,
       timezone,
       deliveryTime,
       weekday,
-      quietHours: { start: quietStart, end: quietEnd },
-      promptAlerts: frequency === "dashboard" ? false : promptAlerts,
-      consent: frequency === "dashboard" ? false : alertConsent,
-      consentVersion: "opportunity-alerts-v1",
+      immediateAlerts: frequency === "daily",
+      promptAlerts: false,
+      consent: emailEnabled,
+      consentVersion: "opportunity-alerts-v3",
     },
   };
 }

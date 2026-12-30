@@ -1,12 +1,7 @@
 import { AuthorizationFields } from "../components/authorization-fields";
 import { Button } from "@repo/ui/components/button";
 import { Icon } from "@repo/ui/components/icon";
-import {
-  categories,
-  examples,
-  arrangementLabels,
-  categoryLabels,
-} from "../fixtures";
+import { categories, arrangementLabels, categoryLabels } from "../fixtures";
 import type { Arrangement, StepProps } from "../types";
 import {
   Choice,
@@ -15,92 +10,6 @@ import {
   SelectInput,
   SummaryRow,
 } from "../components/form-parts";
-import { RotatingHeadline } from "../components/rotating-headline";
-
-/** Starts with one editable brief; examples populate the field without submitting it. */
-export function GoalStep({
-  draft,
-  update,
-  next,
-  error,
-  loaded,
-}: StepProps & { loaded: boolean }) {
-  return (
-    <section className="scout-goal-step">
-      <RotatingHeadline />
-      <p className="scout-lede">
-        Tell it what you’re looking for. It searches for jobs, contracts, and
-        client projects, checks the details, and emails you when it finds
-        something that fits.
-      </p>
-      <form
-        noValidate
-        className="scout-goal-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          next();
-        }}
-      >
-        <label htmlFor="goal">What would you like your scout to find?</label>
-        <div className="scout-prompt-box" data-error={Boolean(error)}>
-          <textarea
-            id="goal"
-            rows={3}
-            maxLength={4001}
-            value={draft.goal}
-            disabled={!loaded}
-            onChange={(event) => update({ goal: event.target.value })}
-            placeholder="For example: remote product design roles or client website projects."
-            aria-invalid={Boolean(error)}
-            aria-describedby="goal-note goal-error"
-          />
-          <div className="scout-prompt-actions">
-            <Button type="submit" disabled={!loaded}>
-              Continue to details
-              <Icon name="arrowRight" size={17} />
-            </Button>
-          </div>
-        </div>
-        <div id="goal-error">
-          <FormError>{error}</FormError>
-        </div>
-        <p id="goal-note" className="scout-subtle">
-          Setting up your brief doesn’t run a search. You can edit your answers
-          as you go.
-        </p>
-      </form>
-      <div className="scout-examples">
-        <span id="goal-examples-heading">Try an example goal</span>
-        <p id="goal-examples-note">
-          Choose one to fill the box, then edit it to make it yours.
-        </p>
-        <div
-          role="group"
-          aria-labelledby="goal-examples-heading"
-          aria-describedby="goal-examples-note"
-        >
-          {examples.map((example) => (
-            <button
-              key={example.label}
-              type="button"
-              disabled={!loaded}
-              aria-label={`Fill goal with example: ${example.label}`}
-              onClick={() => {
-                update({ goal: example.goal });
-                document.getElementById("goal")?.focus();
-              }}
-            >
-              <span className="scout-example-icon">
-                <Icon name="pencil" size={17} />
-              </span>
-              <span>{example.label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
 
 /** Confirms the category and target explicitly instead of presenting local heuristics as AI interpretation. */
 export function FocusStep({ draft, update, next, error }: StepProps) {
@@ -406,7 +315,7 @@ export function PreferencesStep({
         </p>
         <div className="scout-form-actions">
           <Button type="submit" disabled={pending} aria-busy={pending}>
-            {pending ? "Checking your scout…" : "Review my scout"}
+            {pending ? "Checking your scout…" : "Use these preferences"}
             <Icon name="arrowRight" size={17} />
           </Button>
         </div>
@@ -535,7 +444,7 @@ export function ReviewStep({
         <FormError>{error}</FormError>
         <div className="scout-review-actions">
           <Button type="submit">
-            Continue to alert settings
+            Continue to account
             <Icon name="arrowRight" size={17} />
           </Button>
           <Button variant="ghost" onClick={explore}>
