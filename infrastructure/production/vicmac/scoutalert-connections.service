@@ -1,0 +1,13 @@
+[Unit]
+Description=Check ScoutAlert private connections and recover unresponsive sessions
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/scoutalert/worker/current/app
+ExecStart=%h/.local/share/scoutalert/worker/current/bin/node %h/.local/share/scoutalert/worker/check-connections.cjs --recover
+RuntimeDirectory=scoutalert-connections
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=45s
+NoNewPrivileges=yes
+UMask=0077

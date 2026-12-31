@@ -1,0 +1,10 @@
+[Unit]
+Description=Check ScoutAlert connections after boot and once a minute
+
+[Timer]
+OnStartupSec=45s
+OnUnitActiveSec=60s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target
