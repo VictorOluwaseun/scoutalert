@@ -3,6 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
+  isScoutCreationLimit,
+  type ScoutCreationLimit,
+} from "../account/scout-creation";
+import {
   AccountRequestError,
   activateScout,
   activationPayload,
@@ -11,6 +15,7 @@ import {
   logoutAccount,
   requestEmailCode,
   verifyEmailCode,
+  type AccountContext,
   type CodeChallenge,
   type SavedScout,
   type VerifiedAccount,
@@ -63,6 +68,8 @@ export function useAccountSetup() {
   const savedId = params.get("scout");
   const freshStart = useRef(params.get("new") === "1");
   const [account, setAccount] = useState<VerifiedAccount | null>(null);
+  const [scoutCreationLimit, setScoutCreationLimit] =
+    useState<ScoutCreationLimit | null>(null);
   const [challenge, setChallenge] = useState<CodeChallenge | null>(null);
   const [receipt, setReceipt] = useState<SavedScout | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -72,6 +79,14 @@ export function useAccountSetup() {
   const csrf = useRef("");
   const pending = useRef(false);
   const fallbackKey = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  /** Keeps the creation decision bound to the account returned by the same session read. */
+  function restoreContext(context: AccountContext) {
+    csrf.current = context.csrfToken;
+    setAccount(context.account);
+    setScoutCreationLimit(context.scoutCreationLimit);
+    setChallenge(context.challenge);
+  }
 
   useEffect(() => {
     if (freshStart.current) {
@@ -88,9 +103,7 @@ export function useAccountSetup() {
           return;
         }
 
-        csrf.current = context.csrfToken;
-        setAccount(context.account);
-        setChallenge(context.challenge);
+        restoreContext(context);
         setReceipt(saved);
       })
       .catch((error: unknown) => {
@@ -135,10 +148,7 @@ export function useAccountSetup() {
 
     try {
       if (!csrf.current) {
-        const context = await loadAccountContext();
-        csrf.current = context.csrfToken;
-        setAccount(context.account);
-        setChallenge(context.challenge);
+        restoreContext(await loadAccountContext());
       }
 
       return await action();
@@ -154,6 +164,15 @@ export function useAccountSetup() {
         error.code === "unauthenticated"
       ) {
         setAccount(null);
+        setScoutCreationLimit(null);
+      }
+
+      if (
+        error instanceof AccountRequestError &&
+        isScoutCreationLimit(error.code)
+      ) {
+        setScoutCreationLimit(error.code);
+        return null;
       }
 
       setError(error instanceof Error ? error.message : "Please try again.");
@@ -174,9 +193,7 @@ export function useAccountSetup() {
     const nextChallenge = result ?? recovered?.challenge;
 
     if (recovered) {
-      csrf.current = recovered.csrfToken;
-      setAccount(recovered.account);
-      setChallenge(recovered.challenge);
+      restoreContext(recovered);
     }
     if (!nextChallenge || nextChallenge.email !== email.trim().toLowerCase()) {
       return false;
@@ -241,6 +258,7 @@ export function useAccountSetup() {
     }
 
     setAccount(null);
+    setScoutCreationLimit(null);
     setReceipt(null);
     fallbackKey.current = null;
 
@@ -261,6 +279,7 @@ export function useAccountSetup() {
 
   return {
     account,
+    scoutCreationLimit,
     challenge,
     receipt,
     loaded,

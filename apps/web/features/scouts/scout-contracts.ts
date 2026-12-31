@@ -1,5 +1,9 @@
 import type { ScoutDraft } from "../onboarding/types";
 import type { VerifiedAccount } from "../account/account-client";
+import {
+  isScoutCreationLimit,
+  type ScoutCreationLimit,
+} from "../account/scout-creation";
 
 /** Public saved-scout DTO; transport types contain no persistence or account credentials. */
 export interface SavedScout {
@@ -53,6 +57,7 @@ export interface ManagedScout extends SavedScout {
 /** One server-authorized page; the cursor only selects ordering within the verified account. */
 export interface ScoutDashboard {
   account: VerifiedAccount;
+  scoutCreationLimit: ScoutCreationLimit | null;
   items: ManagedScout[];
   nextCursor: string | null;
   opportunities: Opportunity[];
@@ -497,6 +502,9 @@ export function parseScoutDashboard(value: unknown): ScoutDashboard | null {
 
   return {
     account: account as unknown as VerifiedAccount,
+    scoutCreationLimit: isScoutCreationLimit(page.scoutCreationLimit)
+      ? page.scoutCreationLimit
+      : null,
     items: items as ManagedScout[],
     nextCursor: page.nextCursor,
     opportunities: opportunities as Opportunity[],

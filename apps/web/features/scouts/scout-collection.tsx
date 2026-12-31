@@ -2,6 +2,7 @@ import "./dashboard-overview.css";
 import Link from "next/link";
 import { buttonVariants } from "@repo/ui/components/button";
 import { Icon } from "@repo/ui/components/icon";
+import { scoutLimitMessages } from "../account/scout-creation";
 import { ScoutSummary } from "./scout-summary";
 import { RefreshDashboard } from "./refresh-dashboard";
 import type { ScoutDashboard } from "./scout-contracts";
@@ -16,6 +17,7 @@ export function ScoutCollection({
   olderPage: boolean;
   updated: boolean;
 }) {
+  const showLatest = olderPage || Boolean(page.scoutCreationLimit);
   const searching = page.items.some(
     (scout) =>
       scout.status === "active" &&
@@ -28,15 +30,22 @@ export function ScoutCollection({
         <div>
           <h1>Your scouts.</h1>
           <p>
-            Give each search its own direction. Refine it whenever life changes.
+            {page.scoutCreationLimit
+              ? scoutLimitMessages[page.scoutCreationLimit]
+              : "Give each search its own direction. Refine it whenever life changes."}
           </p>
         </div>
         <div className="dashboard-heading-actions">
           <RefreshDashboard searching={searching} />
-          <Link className={buttonVariants()} href="/onboarding?step=goal&new=1">
-            <Icon name="compass" size={18} />
-            Create a scout
-          </Link>
+          {!page.scoutCreationLimit && (
+            <Link
+              className={buttonVariants()}
+              href="/onboarding?step=goal&new=1"
+            >
+              <Icon name="compass" size={18} />
+              Create a scout
+            </Link>
+          )}
         </div>
       </header>
       {updated && (
@@ -64,22 +73,22 @@ export function ScoutCollection({
             <Icon name="compass" size={30} />
           </span>
           <h3>
-            {olderPage
+            {showLatest
               ? "You’ve reached the end"
               : "What would you like to find?"}
           </h3>
           <p>
-            {olderPage
+            {showLatest
               ? "Return to your latest scouts to manage your current searches."
               : "Create a scout for a job, contract or client project. You choose the brief and alert preferences."}
           </p>
           <Link
             className={buttonVariants()}
             href={
-              olderPage ? "/dashboard/scouts" : "/onboarding?step=goal&new=1"
+              showLatest ? "/dashboard/scouts" : "/onboarding?step=goal&new=1"
             }
           >
-            {olderPage ? "Latest scouts" : "Create your first scout"}
+            {showLatest ? "Latest scouts" : "Create your first scout"}
           </Link>
         </div>
       )}

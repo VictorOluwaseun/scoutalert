@@ -20,6 +20,7 @@ import { clearDraft } from "./draft-storage";
 import { reviewSearch } from "./search-review";
 import type { Stage } from "./types";
 import { scoutAlertSchedule } from "../scouts/scout-presentation";
+import { scoutLimitMessages } from "../account/scout-creation";
 
 const backStages: Partial<Record<Stage, Stage>> = {
   focus: "goal",
@@ -294,6 +295,43 @@ export function OnboardingExperience() {
     return <main className="scout-page" aria-busy="true" />;
   }
 
+  if (accountSetup.account && accountSetup.scoutCreationLimit && !isReady) {
+    return (
+      <div className="scout-page">
+        <header className="scout-header">
+          <Link href="/dashboard">
+            <Brand />
+          </Link>
+        </header>
+        <main className="scout-main scout-flow-layout scout-ready-layout">
+          <section className="scout-main-content scout-ready">
+            <h1 className="scout-display" tabIndex={-1}>
+              {accountSetup.scoutCreationLimit === "scout_limit"
+                ? "You already have a scout"
+                : "Your active scouts are at the limit"}
+            </h1>
+            <p className="scout-lede">
+              {scoutLimitMessages[accountSetup.scoutCreationLimit]}
+            </p>
+            <div className="scout-ready-actions">
+              <Link className={buttonVariants()} href="/dashboard/scouts">
+                Manage scouts <Icon name="arrowRight" size={17} />
+              </Link>
+              <Button
+                variant="ghost"
+                disabled={accountSetup.busy}
+                onClick={() => void accountSetup.signOut()}
+              >
+                Use another account
+              </Button>
+            </div>
+            {accountSetup.error && <p role="alert">{accountSetup.error}</p>}
+          </section>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="scout-page">
       <a className="scout-skip-link" href="#scout-main">
@@ -499,15 +537,17 @@ export function OnboardingExperience() {
                   Go to my dashboard
                   <Icon name="arrowRight" size={17} />
                 </Link>
-                <Button
-                  variant="ghost"
-                  onClick={() => {
-                    accountSetup.startAnotherScout();
-                    discard();
-                  }}
-                >
-                  Create another scout
-                </Button>
+                {!accountSetup.scoutCreationLimit && (
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      accountSetup.startAnotherScout();
+                      discard();
+                    }}
+                  >
+                    Create another scout
+                  </Button>
+                )}
               </div>
               <OpportunitySamplesLink
                 className="scout-ready-example-link"

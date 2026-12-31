@@ -23,6 +23,15 @@ export default async function DashboardPage({
     redirect("/sign-in");
   }
 
+  // A stale cursor can return no rows even when the account has reached its limit.
+  if (
+    result.status === "ready" &&
+    result.page.scoutCreationLimit &&
+    !result.page.items.length
+  ) {
+    redirect("/dashboard/scouts");
+  }
+
   if (result.status === "ready") {
     return (
       <Dashboard
