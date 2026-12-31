@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the native ScoutAlert Temporal service and recover a confirmed stall
+
+[Service]
+Type=oneshot
+Environment=LD_LIBRARY_PATH=%h/.local/share/scoutalert/temporal/pgsql/usr/lib/x86_64-linux-gnu
+ExecStart=/usr/bin/python3 -I -B %h/.local/share/scoutalert/temporal/temporal_watchdog.py home-check
+TimeoutStartSec=240s
+UMask=0077
+NoNewPrivileges=yes
