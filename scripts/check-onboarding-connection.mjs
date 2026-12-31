@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 const origin = process.env.SCOUTALERT_WEB_ORIGIN ?? "http://localhost:3030";
 const mailbox = process.env.MAILPIT_HTTP_URL ?? "http://127.0.0.1:8025";
 const cookies = new Map();
+const multipleScouts = process.argv.includes("--multiple");
 let csrf = "";
 
 /** Calls the live Next.js boundary; the cookie jar belongs only to this synthetic test session. */
@@ -119,6 +120,7 @@ async function checkConnection() {
   const empty = await call("/api/scouts");
   assert.equal(empty.status, 200);
   assert.deepEqual(empty.body.items, []);
+  assert.equal(empty.body.scoutCreationLimit, null);
   assert.equal(empty.body.account.email, email);
   const input = {
     key: randomUUID(),
@@ -213,6 +215,20 @@ async function checkConnection() {
   const paused = await call(changePath, pause);
   assert.equal(paused.status, 200);
   assert.equal(paused.body.status, "paused");
+  const limit = multipleScouts ? null : "scout_limit";
+  assert.equal(
+    (await call("/api/identity/context")).body.scoutCreationLimit,
+    limit,
+  );
+  assert.equal((await call("/api/scouts")).body.scoutCreationLimit, limit);
+  if (!multipleScouts) {
+    const blocked = await call("/api/onboarding/scouts", {
+      ...input,
+      key: randomUUID(),
+    });
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.body.code, "scout_limit");
+  }
   assert.deepEqual((await call(changePath, pause)).body, paused.body);
   assert.equal(
     (await call(changePath, { ...pause, key: randomUUID(), action: "resume" }))
@@ -397,22 +413,35 @@ async function checkPhoneJourney() {
     await card.getByRole("button", { name: "Pause scout" }).click();
     await card.getByRole("button", { name: "Resume scout" }).waitFor();
     await page.goto(new URL("/onboarding?step=goal&new=1", origin).href);
-    await goal.fill("Find data analyst jobs");
-    await dailyNotice.waitFor();
-    assert.equal(
-      await page.getByRole("checkbox", { name: /email me/i }).count(),
-      0,
-    );
-    await page.getByRole("button", { name: "Start my scout" }).click();
-    await page.waitForURL("**/dashboard");
-    await dailySchedule.waitFor();
-    await card.getByText("Find data analyst jobs").waitFor();
-    assert.equal(
-      await page.evaluate(() =>
-        localStorage.getItem("scoutalert:onboarding-preview:v1"),
-      ),
-      null,
-    );
+    if (multipleScouts) {
+      await goal.fill("Find data analyst jobs");
+      await dailyNotice.waitFor();
+      assert.equal(
+        await page.getByRole("checkbox", { name: /email me/i }).count(),
+        0,
+      );
+      await page.getByRole("button", { name: "Start my scout" }).click();
+      await page.waitForURL("**/dashboard");
+      await dailySchedule.waitFor();
+      await card.getByText("Find data analyst jobs").waitFor();
+      assert.equal(
+        await page.evaluate(() =>
+          localStorage.getItem("scoutalert:onboarding-preview:v1"),
+        ),
+        null,
+      );
+    } else {
+      await page.getByRole("link", { name: "Manage scouts" }).click();
+      await page.waitForURL("**/dashboard/scouts");
+      await page.getByText(/one scout per account/i).waitFor();
+      assert.equal(
+        await page.getByRole("link", { name: /create.*scout/i }).count(),
+        0,
+      );
+      await page.goto(new URL("/dashboard", origin).href);
+      await card.getByRole("button", { name: "Resume scout" }).click();
+      await card.getByRole("button", { name: "Pause scout" }).waitFor();
+    }
 
     await settings.click();
     const frequency = page.getByLabel("How would you like updates?", {
@@ -427,6 +456,7 @@ async function checkPhoneJourney() {
     assert.equal(await frequency.inputValue(), "dashboard");
     await frequency.selectOption("daily");
     assert.equal(await immediate.isChecked(), false);
+    await page.getByLabel("Digest delivery time").fill("08:00");
     await page.getByRole("button", { name: "Save changes" }).click();
     await page.waitForURL("**/dashboard?updated=1");
     await page.reload();
@@ -449,23 +479,47 @@ async function checkPhoneJourney() {
     await page.reload();
     await card.getByText(/Every Thursday at 08:00.*Africa\/Lagos/).waitFor();
 
-    await page.goto(new URL("/onboarding?step=goal&new=1", origin).href);
-    await goal.fill("Find illustration projects");
-    await page.waitForFunction(
-      () =>
-        JSON.parse(localStorage.getItem("scoutalert:onboarding-preview:v1"))
-          ?.draft.goal === "Find illustration projects",
+    const scoutCreationLimit = await page.evaluate(async () => {
+      const response = await fetch("/api/identity/context");
+      const context = await response.json();
+      if (!response.ok || !context.account) {
+        throw new Error("Expected the signed-in browser session.");
+      }
+      return context.scoutCreationLimit;
+    });
+    assert.ok(
+      multipleScouts
+        ? scoutCreationLimit !== "scout_limit"
+        : scoutCreationLimit === "scout_limit",
     );
+    if (!scoutCreationLimit) {
+      await page.goto(new URL("/onboarding?step=goal&new=1", origin).href);
+      await goal.fill("Find illustration projects");
+      await page.waitForFunction(
+        () =>
+          JSON.parse(localStorage.getItem("scoutalert:onboarding-preview:v1"))
+            ?.draft.goal === "Find illustration projects",
+      );
+    }
     await page.goto(
       new URL(`/onboarding?step=ready&scout=${firstScoutId}`, origin).href,
     );
     await page.getByRole("link", { name: "Go to my dashboard" }).waitFor();
+    assert.equal(
+      await page.getByRole("button", { name: "Create another scout" }).count(),
+      scoutCreationLimit ? 0 : 1,
+    );
     await page.goto(new URL("/onboarding", origin).href);
-    await goal.waitFor();
-    assert.equal(await goal.inputValue(), "Find illustration projects");
+    if (scoutCreationLimit) {
+      await page.getByRole("link", { name: "Manage scouts" }).waitFor();
+      assert.equal(await goal.count(), 0);
+    } else {
+      await goal.waitFor();
+      assert.equal(await goal.inputValue(), "Find illustration projects");
+    }
     assert.deepEqual(errors, []);
     console.log(
-      "Phone journey passed with SMTP verification, immediate and daily defaults on both start paths, search edits, dashboard opt-out, daily and weekly scheduling and draft recovery.",
+      "Phone journey passed with SMTP verification, scout limits, search edits, dashboard opt-out, daily and weekly scheduling and onboarding navigation.",
     );
   } finally {
     await browser.close();

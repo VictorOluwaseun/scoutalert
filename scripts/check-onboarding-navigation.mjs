@@ -15,11 +15,17 @@ const errors = [];
 const reviews = [];
 let contextReads = 0;
 let account = null;
+let scoutCreationLimit = null;
 page.on("pageerror", (error) => errors.push(error.message));
 await page.route("**/api/identity/context", (route) => {
   contextReads++;
   return route.fulfill({
-    json: { account, challenge: null, csrfToken: "test-token" },
+    json: {
+      account,
+      scoutCreationLimit,
+      challenge: null,
+      csrfToken: "test-token",
+    },
   });
 });
 await page.route("**/api/onboarding/review", (route) => {
@@ -145,7 +151,8 @@ try {
   const attempts = [];
   await page.route("**/api/onboarding/scouts", (route) => {
     attempts.push(route.request().postDataJSON().alerts);
-    return route.fulfill({ status: 409, json: { code: "active_scout_limit" } });
+    const code = attempts.length === 1 ? "active_scout_limit" : "scout_limit";
+    return route.fulfill({ status: 409, json: { code } });
   });
   await page.reload();
   await start.waitFor();
@@ -172,7 +179,9 @@ try {
   await page.reload();
   await page.getByText(/matches will appear on your dashboard only/i).waitFor();
   await start.click();
-  await page.getByText(/reached its active scout limit/i).waitFor();
+  const manage = page.getByRole("link", { name: "Manage scouts" });
+  await page.getByText(/one scout per account/i).waitFor();
+  assert.equal(await manage.getAttribute("href"), "/dashboard/scouts");
   assert.equal(attempts[1].frequency, "dashboard");
   assert.equal(attempts[1].consent, false);
   assert.equal(attempts[1].immediateAlerts, false);
@@ -201,9 +210,21 @@ try {
     .getByRole("alert")
     .getByText(/answers changed/)
     .waitFor();
+  account = { id: "returning-account", email: "review@scoutalert.test" };
+  scoutCreationLimit = "scout_limit";
+  await page.goto(new URL("/onboarding?step=goal&new=1", origin).href);
+  await manage.waitFor();
+  assert.equal(await goal.count(), 0);
+  assert.equal(await start.count(), 0);
+  assert.equal(attempts.length, 2);
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  );
   assert.deepEqual(errors, []);
   console.log(
-    "Phone navigation passed with ambiguous intent, manual corrections, optional preferences, legacy weekly and dashboard-only drafts and a stale review.",
+    "Phone navigation passed with creation limits, manual corrections, optional preferences, weekly and dashboard-only drafts and a stale review.",
   );
 } finally {
   await browser.close();
