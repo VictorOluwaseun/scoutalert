@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a pending ScoutAlert discovery release on vicmac
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=90s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

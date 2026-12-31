@@ -1,0 +1,20 @@
+[Unit]
+Description=Apply verified ScoutAlert discovery releases from private storage
+After=scoutalert-temporal.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/scoutalert/worker
+Environment=PATH=%h/.local/share/scoutalert/tools/bin:/usr/local/bin:/usr/bin:/bin
+Environment=AWS_SHARED_CREDENTIALS_FILE=%h/.config/scoutalert/forwarding-credentials
+Environment=AWS_CONFIG_FILE=/dev/null
+Environment=AWS_EC2_METADATA_DISABLED=true
+Environment=AWS_PAGER=
+EnvironmentFile=%h/.config/scoutalert/worker-update.env
+ExecStart=/usr/bin/python3 -I -B %h/.local/share/scoutalert/worker/worker_release.py
+NoNewPrivileges=yes
+UMask=0077
+Nice=10
+CPUQuota=75%
+MemoryMax=768M
+TimeoutStartSec=16min

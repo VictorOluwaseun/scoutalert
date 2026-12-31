@@ -1,8 +1,16 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Allow the home discovery worker to forward the three ScoutAlert services on its production instance.
+Description: Forward the private ScoutAlert services and optionally receive native discovery releases.
 Parameters:
   InstanceId:
     Type: AWS::EC2::Instance::Id
+  ArtifactBucket:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+    Description: Private production bucket name for the vicmac release channel.
+
+Conditions:
+  EnableNativeUpdates: !Not [!Equals [!Ref ArtifactBucket, ""]]
 
 Resources:
   Ports:
@@ -57,3 +65,23 @@ Resources:
                 Effect: Allow
                 Action: [ssmmessages:OpenDataChannel, ssm:TerminateSession]
                 Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:session/${!aws:username}-*"
+  NativeRelease:
+    Type: AWS::IAM::Policy
+    Condition: EnableNativeUpdates
+    Properties:
+      PolicyName: ScoutAlertNativeRelease
+      Users: [!Ref Forwarder]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: s3:GetObject
+            Resource:
+              - !Sub "arn:${AWS::Partition}:s3:::${ArtifactBucket}/releases/github/vicmac/desired.json"
+              - !Sub "arn:${AWS::Partition}:s3:::${ArtifactBucket}/releases/github/vicmac/bundles/*"
+          - Effect: Allow
+            Action: s3:PutObject
+            Resource: !Sub "arn:${AWS::Partition}:s3:::${ArtifactBucket}/releases/github/vicmac/receipt.json"
+            Condition:
+              StringEquals:
+                s3:x-amz-server-side-encryption: AES256
