@@ -1,0 +1,40 @@
+#!/bin/sh
+# systemd ExecCondition: exit 0 to allow the existing Wi-Fi failover, 1 to skip this tick.
+set -eu
+export LC_ALL=C
+marker="${RUNTIME_DIRECTORY:?systemd runtime directory required}/failed-check"
+devices=$(nmcli -t -f DEVICE,TYPE,STATE device status) || exit 1
+device=$(printf '%s\n' "$devices" | awk -F: '$2 == "wifi" && $3 ~ /^connected/ {print $1; exit}')
+
+if [ -z "$device" ]; then
+    rm -f -- "$marker"
+    exit 0
+fi
+
+# A valid TLS response proves that the active uplink can carry traffic even when a ping is dropped.
+for endpoint in https://ssm.eu-north-1.amazonaws.com/ https://www.google.com/generate_204; do
+    if curl --silent --output /dev/null --interface "$device" --connect-timeout 3 --max-time 5 "$endpoint"; then
+        rm -f -- "$marker"
+        exit 1
+    fi
+done
+
+# Require two separate timer ticks on the same interface before disrupting an established connection.
+read -r uptime_seconds _ < /proc/uptime
+now=${uptime_seconds%%.*}
+prior_device=
+prior_time=
+if [ -r "$marker" ]; then
+    read -r prior_device prior_time < "$marker" || true
+fi
+case "$prior_time" in ''|*[!0-9]*) prior_time=0 ;; esac
+age=$((now - prior_time))
+if [ "$prior_device" != "$device" ] || [ "$prior_time" -eq 0 ] || [ "$age" -lt 0 ] || [ "$age" -gt 600 ]; then
+    printf '%s %s\n' "$device" "$now" > "$marker"
+    exit 1
+fi
+if [ "$age" -lt 90 ]; then
+    exit 1
+fi
+rm -f -- "$marker"
+exit 0
