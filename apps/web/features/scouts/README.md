@@ -14,7 +14,7 @@ Each record shows its saved target, category, arrangement, residence, first-sear
 
 All personal API responses disable caching. Server fetches use `no-store`; cookies make dashboard routes dynamic. Next development emits its own `no-cache` page header, while production dynamic pages use private caching restrictions. Session and host transport secrets remain server-only. Missing or expired sessions redirect to sign-in. Service failures show a retryable state, and malformed cursors offer a return to the latest scouts.
 
-“Add a scout” explicitly starts an empty onboarding draft and clears the prior activation retry key. It preserves the verified account. New scouts can use the same brief without accidentally recovering the previous scout's completed save request.
+“Create a scout” starts an empty onboarding draft and clears the prior activation retry key. The API allows one saved scout per account by default, including paused scouts. Once the account reaches its limit, the dashboard hides creation links and direct onboarding links lead to scout management. When the API enables multiple scouts, beta limits on active scouts still apply. Use `--multiple` with `scripts/check-onboarding-connection.mjs` to exercise that configuration.
 
 `/dashboard/examples` is a signed-in sample page for development. It labels fictional listings on the page itself. Production hides the link and returns HTTP 404 for direct visits. Sample bookmarks reset on leaving and never modify saved scouts.
 

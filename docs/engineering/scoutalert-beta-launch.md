@@ -8,6 +8,7 @@ The baseline remains 2,400,000 mini tokens and 250,000 GPT-5.4 tokens per UTC da
 
 | Setting                              | Proposed value | Meaning                                                                        |
 | ------------------------------------ | -------------: | ------------------------------------------------------------------------------ |
+| SCOUT_ALLOW_MULTIPLE_SCOUTS          |          false | One saved scout per account, including paused scouts, even outside beta         |
 | SCOUT_BETA_MAX_ACCOUNTS              |             50 | Retained cohort seats, including paused accounts                               |
 | SCOUT_BETA_ACTIVE_SCOUTS             |              1 | Active scouts per owner; activation and resume share the same transaction gate |
 | SCOUT_BETA_REFRESH_MINUTES           |           1440 | Rolling account window for deep search, separate from shared monitoring        |

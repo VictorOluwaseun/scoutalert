@@ -1,5 +1,9 @@
 # ScoutAlert API
 
+By default each account can save one scout, including a paused scout. To allow additional scouts, set `SCOUT_ALLOW_MULTIPLE_SCOUTS=true` in `apps/api/.env` and restart the API. The beta active-scout limit still applies when enabled. Turning multiple scouts off preserves existing scouts and their settings.
+
+The signed-in account context and scout list expose `scoutCreationLimit`. A new activation checks the limit again under the account lock. A blocked request returns HTTP 409 with `scout_limit` for a saved scout or `active_scout_limit` for the beta limit. Retrying a successful request with the original key and payload returns its saved receipt.
+
 This NestJS host exposes product HTTP routes and composes framework-independent use cases from `@repo/core`. Database, cache and provider operations live behind inward repository or capability contracts implemented in `@repo/adapters`.
 
 Connected routes cover stateless search review, shared email-code request/verification, account context/logout, transactional scout activation and owner-scoped saved-scout reads. Identity and activation routes require the private Next.js host key; they cannot be called by an untrusted browser directly. PostgreSQL owns durable identity/scout/consent/outbox records. Redis handles expiring atomic rate limits. Mailpit captures local verification emails; [production email](../../docs/engineering/scoutalert-production-email.md) uses authenticated TLS SMTP shared with the worker.
