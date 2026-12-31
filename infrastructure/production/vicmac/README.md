@@ -24,6 +24,63 @@ fresh `scout-maintenance-v1` actions with both `reconcile` and `deliverDigests`
 completed by vicmac. Confirm email submission separately in the application
 delivery ledger.
 
+## Worker updates
+
+The updater uses the existing user PM2 daemon and the fixed
+`scoutalert-discovery` launcher. No other app or PM2 startup file is changed.
+The launcher follows `~/.local/share/scoutalert/worker/current` to a release
+with `bin/node`, `app/dist` and private Linux dependencies under `app/node_modules`.
+
+For a fresh installation, first verify the runtime from a clean frozen install
+of the same commit on Linux x86-64. Pin the digest of that verified checkout
+in `~/.config/scoutalert/native-runtime.sha256`. From the repository root,
+compute it with
+`python3 -B -c 'from infrastructure.production.vicmac.worker_bundle import ROOT, runtime_digest; print(runtime_digest(ROOT))'`.
+Never copy an incoming manifest's runtime value as evidence of compatibility.
+The digest covers the full lockfile, workspace settings and the four package
+manifests. A mismatch blocks activation until the runtime is reprovisioned
+and a fresh workflow attempt is published. Keep the previous release on disk.
+
+1. On the forwarding identity, preserve the separate backup policy. The
+   `ScoutAlertNativeRelease` inline policy in [home-worker-session.yaml](../home-worker-session.yaml)
+   uses the production `ArtifactBucket` parameter. It grants downloads of
+   `releases/github/vicmac/desired.json` and `bundles/*` under the same prefix,
+   plus AES256-encrypted uploads of only `receipt.json` there.
+2. Install `worker_release.py` and `verify-worker.cjs` beside `home-discovery.sh`.
+   Configure `AWS_REGION=eu-north-1` and `SCOUTALERT_RELEASE_BUCKET` in
+   `~/.config/scoutalert/worker-update.env` with mode 0600. The user unit
+   uses the existing `forwarding-credentials` and private AWS CLI.
+3. Install `scoutalert-worker-update.service` and `scoutalert-worker-update.timer`
+   in `~/.config/systemd/user`. Run `systemctl --user daemon-reload` and
+   `systemctl --user enable --now scoutalert-worker-update.timer` after
+   publishing the first verified release.
+
+The updater checks the scout is idle, clones the current release with hard
+links and replaces only isolated JS directories. It tests the database schema,
+libraries and sandboxed Chromium before changing the symlink. It checks for a
+newer desired release and running searches again immediately before handoff.
+An identical bundle needs fresh health proof without a PM2 restart.
+
+The worker must poll nine queues and complete a new scheduled reconciliation
+and delivery pass under its PID. A failed handoff restores the previous
+symlink and restarts only discovery. A durable marker limits rollback to one
+attempt. A failed receipt upload retries without switching again. Inspect with
+
+```sh
+systemctl --user list-timers scoutalert-worker-update.timer
+journalctl --user -u scoutalert-worker-update.service -n 20
+cd "$HOME/.local/share/scoutalert/worker"
+readlink current
+cat worker-receipt.json acknowledged.json
+```
+
+Use `~/.config/scoutalert/deployment-paused` to hold future updates. Wait for
+any in-progress update to finish before manual maintenance. A pending record
+with `recovering` set requires manual inspection of the previous release, PM2
+and Temporal before clearing the hold. A rolled-back attempt stays rejected.
+Publish a fresh corrected release to retry. Preserve the active and predecessor
+trees when reviewing disk usage. Do not edit hard-linked runtime files in place.
+
 ## Native services
 
 The private installation root is `~/.local/share/scoutalert/temporal`. Use

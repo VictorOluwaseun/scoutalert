@@ -3,7 +3,8 @@
 `.github/workflows/deploy.yml` builds API, web and worker ARM64 images on a
 GitHub-hosted runner, pushes them to the existing private ECR repositories,
 then deploys their immutable digests to the existing EC2 host through SSM.
-Every push to `main` triggers it; Actions also supports a manual run on `main`.
+The same workflow builds portable discovery JavaScript for the native x86-64
+worker on vicmac. Every push to `main` triggers it. Actions also supports a manual run on `main`.
 There are no path filters. A superseded commit is skipped before deployment.
 
 ## One-time AWS setup
@@ -22,9 +23,8 @@ is set to
 The live role's trust policy matches the main-only subject below. The earlier
 IAM access restriction no longer blocks this setup.
 
-Production preflight passed: all seven services are running, API/web/PostgreSQL/
-Redis report healthy, required deployment files exist, HTTPS succeeds through
-the local Caddy edge, and the host had 23 GiB free. The first automatic deployment
+The original preflight covered seven AWS services. Discovery and the Temporal
+server with its scheduler databases now run on vicmac. The first automatic deployment
 succeeded on 21 November 2026 at commit `6daadee`, in
 [Actions run 44851196728](https://github.com/VictorOluwaseun/scoutalert/actions/runs/44851196728).
 Its initial architecture-check dependency error was fixed by running that check
@@ -104,7 +104,7 @@ it if necessary, stops API/web, runs application migrations, and starts the new
 API/web images. A previously running worker is restarted; a paused worker stays
 paused. The worker must emit its all-queues startup marker with zero restarts.
 API/web health checks and an HTTPS request through Caddy must pass before SSM
-and the GitHub job report success. This single-host sequence causes brief
+reports AWS success. This single-host sequence causes brief
 downtime while migrations and startup run.
 
 The host's runtime secrets, provider budgets, Compose configuration and data
@@ -113,6 +113,33 @@ Temporal schema and secret changes) still require an explicit host rollout.
 The health-monitor script and its systemd service/timer are installed by each
 deployment from the same checksum-verified release payload.
 Application database migrations ship in the API image and run automatically.
+
+## Vicmac deployment
+
+The native step requires the home marker and a stopped AWS worker. It runs
+only after the AWS deploy step accepted this commit. EC2 checks its monitored
+release path and waits up to six minutes for a fresh healthy sample after the
+startup grace period. A paused monitor, conflicting ownership or rollback
+blocks promotion. The AWS worker image remains available for disaster recovery.
+
+Actions uploads a SHA-256-addressed JS bundle, then the desired release manifest
+under `releases/github/vicmac/` in the existing private artifact bucket. The
+home updater checks every 90 seconds after its previous run finishes. It can
+defer busy searches and catch up to the latest published release after downtime.
+It does not require a GitHub runner, remote shell access or an inbound port.
+See the [home installation and recovery steps](vicmac/README.md#worker-updates).
+
+EC2 waits up to 16 minutes for a healthy receipt matching the exact commit,
+run, attempt, runtime and archive. An offline home host, failed verification or
+rollback fails the Actions job. The pointer remains available after timeout.
+Check the home receipt before retrying. A home failure leaves the AWS release
+running, and later AWS image rollbacks do not undo a home deployment. Keep
+schema migrations compatible with both workers during the transition.
+
+Only the four compiled packages ship automatically. Lockfile, workspace or
+worker package manifest changes require a separately verified native runtime.
+Provision it before rollout. Infrastructure scripts, update units, OS packages,
+Node, Chromium and private settings remain operator-managed.
 
 ## Health monitoring after deployment
 

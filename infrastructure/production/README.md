@@ -31,7 +31,9 @@ Use the separate application deployment instructions for updates.
 
 Push-to-`main` application deployment is defined in
 [the automatic deployment guide](auto-deployment.md), including the one-time
-GitHub OIDC role setup, release health checks and recovery behavior.
+GitHub OIDC role setup, AWS release health checks and the
+[native worker handoff](vicmac/README.md#worker-updates). The workflow verifies
+both hosts before reporting success.
 
 Build from the repository root using `infrastructure/production/Dockerfile` and
 targets `api`, `web`, and `worker`. Images run compiled packages as a non-root
