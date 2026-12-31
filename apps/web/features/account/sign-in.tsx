@@ -280,12 +280,6 @@ export function SignIn() {
             </Button>
           </div>
         )}
-        <p className="account-footnote">
-          <Icon name="shield" size={18} />
-          <span>
-            Signing in does not change your opportunity email preferences.
-          </span>
-        </p>
       </main>
     </div>
   );
