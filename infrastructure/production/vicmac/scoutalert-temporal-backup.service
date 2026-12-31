@@ -1,0 +1,23 @@
+[Unit]
+Description=Back up the local Temporal databases to private ScoutAlert S3 storage
+After=scoutalert-temporal-db.service
+StartLimitIntervalSec=2h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/share/scoutalert/temporal/pgsql/usr/lib/postgresql/18/bin:%h/.local/share/scoutalert/tools/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LD_LIBRARY_PATH=%h/.local/share/scoutalert/temporal/pgsql/usr/lib/x86_64-linux-gnu
+Environment=LOCPATH=%h/.local/share/scoutalert/temporal/locale
+Environment=PGHOST=%h/.local/share/scoutalert/temporal/socket PGPORT=55432
+Environment=AWS_SHARED_CREDENTIALS_FILE=%h/.config/scoutalert/forwarding-credentials
+Environment=AWS_CONFIG_FILE=/dev/null
+Environment=AWS_EC2_METADATA_DISABLED=true
+EnvironmentFile=%h/.config/scoutalert/temporal-backup.env
+ExecStart=/bin/bash %h/.local/share/scoutalert/backup.sh home-temporal
+UMask=0077
+NoNewPrivileges=yes
+Nice=10
+Restart=on-failure
+RestartSec=15min
+TimeoutStartSec=45min
