@@ -276,6 +276,63 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
       },
     );
 
+    it("closes interrupted searches after a multi-day outage and paces one fresh search per active scout", async () => {
+      const records = new PostgresScoutingRepository(db, 1440, 2);
+      const initial = new PostgresDiscoveryIntentRepository(db);
+      for (let index = 0; index < 7; index++) {
+        await activation().execute(await owner(), "home-worker", input());
+      }
+
+      // Two initial searches reached matching when the scheduler stopped.
+      const originals = await initial.claim();
+      expect(originals).toHaveLength(7);
+      for (const event of originals) {
+        await initial.acknowledge(event.id, event.lease);
+      }
+      for (const event of originals.slice(0, 2)) {
+        expect(await records.begin(event.request)).not.toBeNull();
+      }
+      const outage = new Date(Date.now() - 13 * 86_400_000);
+      await sql`UPDATE scouts SET discovery_requested_at=${outage}`.execute(db);
+      await sql`UPDATE outbox_events SET created_at=${outage},published_at=${outage}`.execute(
+        db,
+      );
+      await sql`UPDATE discovery_runs SET started_at=${outage}`.execute(db);
+
+      const returned = new Date();
+      for (const [tick, expected] of [2, 2, 2, 1, 0].entries()) {
+        expect(await records.reconcile(`return-${tick}`, returned)).toBe(
+          expected,
+        );
+      }
+      expect(
+        await db
+          .selectFrom("discovery_runs")
+          .select("status")
+          .where("status", "=", "failed")
+          .execute(),
+      ).toHaveLength(2);
+
+      const paced = new PostgresDiscoveryIntentRepository(db, {
+        refreshMinutes: 1440,
+        dispatchIntervalMinutes: 25,
+      });
+      const dispatched = new Set<string>();
+      for (let slot = 0; slot < 7; slot++) {
+        const fresh = await paced.claim();
+        expect(fresh).toHaveLength(1);
+        const event = fresh[0]!;
+        expect(event.request.dispatchGeneration).toBeUndefined();
+        dispatched.add(event.request.scoutId);
+        await paced.acknowledge(event.id, event.lease);
+        expect(await paced.claim()).toEqual([]);
+        // Advance only the dispatch gate in this test's disposable schema.
+        await sql`UPDATE beta_discovery_dispatch SET next_at=now()`.execute(db);
+      }
+      expect(dispatched.size).toBe(7);
+      expect(await paced.claim()).toEqual([]);
+    });
+
     it("recovers an 08:00 Lagos search at 10:00 and delivers one digest across repeat checks", async () => {
       const ownerId = await owner();
       const scout = await activation().execute(ownerId, "home-worker", {
@@ -358,7 +415,7 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
 
       const smtp = createSmtpClient({
         host: "127.0.0.1",
-        port: 1025,
+        port: Number(process.env.MAILPIT_SMTP_PORT ?? 1025),
         secure: false,
       });
       try {
