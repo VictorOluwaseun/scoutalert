@@ -1,15 +1,15 @@
 # ScoutAlert AWS beta
 
-This is a single-server beta deployment, with a fresh PostgreSQL database, Redis,
-durable Temporal, the Nest API, Next.js and the discovery worker. Public traffic
-enters through Caddy; database, Redis, Temporal and API ports stay private.
-It is not highly available: a host outage interrupts all services until recovery.
+AWS hosts Caddy, Next.js, the Nest API, Redis and ScoutAlert's application
+database. The [vicmac runbook](vicmac/README.md) covers the native Temporal
+server, its two PostgreSQL databases, the PM2 discovery worker and recovery.
+The website can serve users while vicmac is offline. Discovery and scheduled
+alerts wait until vicmac and the private application connections recover.
 
-Current status, 17 November 2026: public sign-in is open, SendPulse delivers
-transactional email, and cloud discovery is running. The local worker and
-Temporal are stopped. The completed launch test scout is paused, with its
-email preferences preserved. See the launch verification record below for
-the remaining X access limitation and measured token usage.
+The initial AWS setup below describes a fresh installation. While
+`/opt/scoutalert/temporal-on-vicmac` exists, keep the AWS Temporal container,
+its watchdog and the AWS worker stopped. Avoid a blanket Compose startup.
+Use the separate application deployment instructions for updates.
 
 ## Verified small-server configuration
 
@@ -133,10 +133,23 @@ cloud workers against separate ledgers while sharing provider allowances.
 ## Backups and recovery
 
 Install `scoutalert-backup.service` and `.timer` into systemd and enable the timer.
-`backup.sh` writes transactionally consistent dumps for the three databases to
-the private S3 bucket, with 30-day retention. It uses the host's IAM role and
-never includes plaintext credentials. Check backup success and practice restore;
-a successful upload alone does not prove that recovery works.
+At 03:30 UTC plus up to five minutes of jitter, `backup.sh` writes the active
+AWS databases to the private S3 bucket with 30-day retention. With the
+`temporal-on-vicmac` marker it backs up only `scoutalert`. A fresh all-AWS
+installation includes both Temporal databases as well.
+The timer catches up on a missed run. Failed jobs retry every 15 minutes, with
+up to four starts per two hours. The host role supplies S3 access.
+
+The job reads every dump through `pg_restore`, packages the dumps with
+`SHA256SUMS`, tests the gzip stream, and logs the uploaded archive digest.
+For a restore drill, compare that digest with the downloaded archive, unpack it
+in a private directory and run `sha256sum -c SHA256SUMS`. Restore each dump
+into a separate empty test database with `pg_restore --exit-on-error` and
+verify its contents. Older backups predate the manifest.
+
+The [home backup unit](vicmac/scoutalert-temporal-backup.service) backs up
+`temporal` and `temporal_visibility` to `backups/home-temporal/` independently.
+Use the [restore procedure](vicmac/README.md#backup-and-restore) to verify it.
 
 Database dumps are separate snapshots. Restore with the worker stopped, reconcile
 Temporal visibility and application workflow state, and account for provider
@@ -144,6 +157,71 @@ spend since the backup before re-enabling discovery. Redis sessions and cache
 may be recreated; PostgreSQL is the durable authority. S3 protects against a
 host failure, but this setup does not provide automatic failover or zero data
 loss between daily backups.
+
+### Temporal watchdog for an all-AWS installation
+
+On the Docker host, place `temporal_watchdog.py`, `install-temporal-watchdog.sh`
+and both `scoutalert-temporal-watchdog.*` units together in a root-controlled
+directory. Run `sudo bash install-temporal-watchdog.sh` once, and again when
+updating the watchdog. The installer verifies the pinned
+[gRPC health client](https://github.com/grpc-ecosystem/grpc-health-probe/releases/tag/v0.4.65)
+and requires a successful read-only probe before enabling the timer. It
+operates independently of application releases and the home connection.
+
+Every minute the host checks the WorkflowService directly on Temporal's
+current private container address. After three consecutive failures on one
+container start, it confirms the failure and rechecks identity before using
+`docker restart -t 60` on that ID. Docker handles crashes separately.
+Memory usage alone never initiates a restart.
+
+- A deployment lock, `/opt/scoutalert/monitor-paused`, a stopped or paused
+  container, unhealthy PostgreSQL or an inconclusive probe prevents recovery.
+  A new process gets three minutes to start.
+- The watchdog records the attempt in
+  `/var/lib/scoutalert-temporal-watchdog/state.json` before calling Docker.
+  Another restart requires a passing probe and a 30-minute cooldown.
+  If the command fails or the server stays unhealthy, investigate manually.
+- For scheduled maintenance, stop the timer and wait for any running check
+  to finish. Keep it disabled while the native watchdog runs on vicmac.
+
+Use the read-only probe and journal to verify operation:
+
+```sh
+sudo /usr/bin/python3 -I -B /usr/local/lib/scoutalert-temporal-watchdog/temporal_watchdog.py probe
+systemctl status scoutalert-temporal-watchdog.timer
+sudo journalctl -u scoutalert-temporal-watchdog.service -n 25
+```
+
+Run `python3 -B -m unittest discover -s infrastructure/production -p 'test_temporal_watchdog.py'`
+from the repository root. To include the isolated freeze drill, set
+`TEMPORAL_TEST_CLI` to a local Temporal CLI executable and `TEMPORAL_TEST_PROBE`
+to the matching platform's verified health probe. The drill uses a temporary
+in-memory server on loopback, accelerates the check intervals and replaces the
+Docker restart with a restart of that test process.
+
+### Checking discovery after an outage
+
+1. Check the [vicmac connection timer and worker](../../apps/worker/README.md#vicmac-recovery).
+   If Temporal also times out on its own host, inspect that service's memory
+   pressure, disk latency and database health. Reconnecting a relay only
+   repairs the network path.
+2. Confirm recent successful actions for each enabled schedule. In particular,
+   look for both `reconcile` and `deliverDigests` completing on vicmac under
+   `scout-maintenance-v1`. A successful connection alone cannot prove this.
+3. If an enabled schedule stays idle, inspect its pending workflow task and
+   running actions. A previous action still marked running beyond its execution
+   timeout can block new actions under the overlap policy. Check the pollers
+   and allow any queue backlog to drain first.
+4. For a confirmed stranded task, use Temporal's administrative
+   [task refresh](https://community.temporal.io/t/timer-started-but-never-fired-stuck-24-hours/19234)
+   on the affected execution only. Keep this an incident-specific operation.
+   Verify the next completed action and preserve existing schedule identities
+   and histories.
+5. Check `outbox_events` and `beta_discovery_dispatch.next_at`. Missed periods
+   collapse into one current search per overdue scout. Fresh searches wait
+   for their normal slots. Check `discovery_runs`, source errors and
+   `opportunity_deliveries` separately. A completed digest check can find
+   nothing eligible to send.
 
 ## Validation performed
 
