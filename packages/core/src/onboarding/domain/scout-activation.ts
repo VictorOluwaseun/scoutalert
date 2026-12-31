@@ -38,10 +38,13 @@ export interface ActivatedScout {
 
 /** Expected activation failure mapped to a safe HTTP response by presentation. */
 export class ActivationError extends Error {
-  /** Creates a validation or idempotency conflict without exposing private search content. */
+  /** Reports invalid input, account limits or a conflicting retry without disclosing private searches. */
   constructor(
     public readonly code:
-      "search_needs_changes" | "invalid_alerts" | "activation_conflict",
+      | "search_needs_changes"
+      | "invalid_alerts"
+      | "activation_conflict"
+      | "scout_limit",
     public readonly detail?: string,
   ) {
     super(code);

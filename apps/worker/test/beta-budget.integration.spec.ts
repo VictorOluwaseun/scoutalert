@@ -94,14 +94,17 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
       return id;
     }
 
-    /** Shares the production activation use case, with a deliberately configurable cohort size. */
-    function activation(maximumAccounts = 50) {
+    /** Opt in to additional saved scouts only when testing the separate beta active-scout limit. */
+    function activation({ allowMultipleScouts = false } = {}) {
       return new ActivateScout(
         new ReviewSearchDraft(),
         new PostgresScoutActivationUnitOfWork(db),
         new NodeScoutActivationIdentity(),
         () => new Date(),
-        { maximumAccounts, activeScoutsPerAccount: 1 },
+        {
+          allowMultipleScouts,
+          beta: { maximumAccounts: 50, activeScoutsPerAccount: 1 },
+        },
       );
     }
 
@@ -144,7 +147,7 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
       ).toBe(50);
     });
 
-    it("makes activation idempotent and prevents concurrent second scouts and resume bypasses", async () => {
+    it("keeps paused scouts in the saved limit and respects beta admission after opt-in", async () => {
       const id = await owner();
       const request = input();
       const scout = await activation().execute(id, "beta-test", request);
@@ -153,6 +156,10 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
       );
       await expect(
         activation().execute(id, "beta-test", input()),
+      ).rejects.toMatchObject({ code: "scout_limit" });
+      const multiple = activation({ allowMultipleScouts: true });
+      await expect(
+        multiple.execute(id, "beta-test", input()),
       ).rejects.toMatchObject({ code: "active_scout_limit" });
       const manage = new ManageScout(
         new PostgresScoutManagementRepository(db),
@@ -165,7 +172,10 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
         version: 1,
         action: "pause",
       });
-      await activation().execute(id, "beta-test", input());
+      await expect(
+        activation().execute(id, "beta-test", input()),
+      ).rejects.toMatchObject({ code: "scout_limit" });
+      await multiple.execute(id, "beta-test", input());
       await expect(
         manage.execute(id, scout.id, {
           key: randomUUID(),
@@ -778,11 +788,9 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
         version: 1,
         action: "pause",
       });
-      const replacement = await activation().execute(
-        ownerId,
-        "beta-test",
-        input(),
-      );
+      const replacement = await activation({
+        allowMultipleScouts: true,
+      }).execute(ownerId, "beta-test", input());
       expect(
         await repo.reserve(
           "gpt-5.4-mini",

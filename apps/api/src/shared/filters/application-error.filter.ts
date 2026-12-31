@@ -44,7 +44,11 @@ export class ApplicationErrorFilter implements ExceptionFilter {
 
     if (error instanceof ActivationError) {
       response
-        .status(error.code === 'activation_conflict' ? 409 : 422)
+        .status(
+          error.code === 'activation_conflict' || error.code === 'scout_limit'
+            ? 409
+            : 422,
+        )
         .json({ code: error.code, message: error.detail });
 
       return;

@@ -156,7 +156,8 @@ describe.skipIf(!enabled)(
 
     beforeAll(async () => {
       loadEnvFile(new URL('../.env', import.meta.url));
-      // This lifecycle suite covers unrestricted multi-scout behavior; beta admission has separate tests.
+      // Exercise the default saved-scout limit independently of beta admission.
+      vi.stubEnv('SCOUT_ALLOW_MULTIPLE_SCOUTS', undefined);
       vi.stubEnv('SCOUT_BETA_ENABLED', 'false');
       vi.stubEnv('EMAIL_PROVIDER', 'mailpit');
       vi.stubEnv('EMAIL_FROM_ADDRESS', 'no-reply@scoutalert.test');
@@ -178,7 +179,8 @@ describe.skipIf(!enabled)(
         })
         .compile();
       app = fixture.createNestApplication();
-      await app.init();
+      // Keep one loopback listener open while concurrent activation requests share the server.
+      await app.listen(0, '127.0.0.1');
     });
 
     afterAll(async () => {
@@ -296,6 +298,29 @@ describe.skipIf(!enabled)(
         .expect(401);
     });
 
+    it('allows only one concurrent creation per account even with different request keys', async () => {
+      const signed = await signedIn();
+      const attempts = await Promise.all(
+        [randomUUID(), randomUUID()].map((key) =>
+          request(app.getHttpServer())
+            .post('/v1/onboarding/scouts')
+            .set(signed.authorized)
+            .send({ key, search, alerts, confirmed: true }),
+        ),
+      );
+      expect(
+        attempts.map((response) => response.status).sort((a, b) => a - b),
+      ).toEqual([200, 409]);
+      expect(
+        attempts.find((response) => response.status === 409)?.body.code,
+      ).toBe('scout_limit');
+      const page = await request(app.getHttpServer())
+        .get('/v1/scouts')
+        .set(signed.authorized)
+        .expect(200);
+      expect(page.body.items).toHaveLength(1);
+    });
+
     it('protects scout changes through trusted session ownership, validation, revisions and retry receipts', async () => {
       const signed = await signedIn();
       const other = await signedIn();
@@ -410,15 +435,79 @@ describe.skipIf(!enabled)(
         .expect(404);
     });
 
-    it('paginates tied activation times without repeating or skipping scouts after a newer insert', async () => {
-      const signed = await signedIn();
-      const at = new Date(Date.now() - 5000);
-      const activate = new ActivateScout(
+    /** Seeds scouts saved before the account limit was enabled on the HTTP API. */
+    function previousActivation(now: () => Date) {
+      return new ActivateScout(
         new ReviewSearchDraft(),
         new PostgresScoutActivationUnitOfWork(db),
         new NodeScoutActivationIdentity(),
-        () => at,
+        now,
+        { allowMultipleScouts: true },
       );
+    }
+
+    it('preserves all existing scouts and allows edits while blocking a third scout', async () => {
+      const signed = await signedIn();
+      const previous = previousActivation(() => new Date());
+      const ids: string[] = [];
+      for (const name of ['Design', 'Research']) {
+        const saved = await previous.execute(
+          signed.account.id,
+          signed.context['x-scout-browser']!,
+          {
+            key: randomUUID(),
+            search: { ...search, name },
+            alerts,
+            confirmed: true,
+          },
+        );
+        ids.push(saved.id);
+      }
+
+      const blocked = await request(app.getHttpServer())
+        .post('/v1/onboarding/scouts')
+        .set(signed.authorized)
+        .send({ key: randomUUID(), search, alerts, confirmed: true })
+        .expect(409);
+      expect(blocked.body.code).toBe('scout_limit');
+
+      for (const id of ids) {
+        const updated = await request(app.getHttpServer())
+          .post(`/v1/scouts/${id}/change`)
+          .set(signed.authorized)
+          .send({
+            key: randomUUID(),
+            action: 'update',
+            version: 1,
+            search: { ...search, name: 'Revised search' },
+            alerts,
+          })
+          .expect(200);
+        expect(updated.body).toMatchObject({
+          id,
+          status: 'active',
+          version: 2,
+        });
+      }
+
+      const page = await request(app.getHttpServer())
+        .get('/v1/scouts')
+        .set(signed.authorized)
+        .expect(200);
+      expect(page.body.items).toHaveLength(2);
+      expect(page.body.items).toEqual(
+        expect.arrayContaining(
+          ids.map((id) =>
+            expect.objectContaining({ id, status: 'active', version: 2 }),
+          ),
+        ),
+      );
+    });
+
+    it('paginates tied activation times without repeating or skipping scouts after a newer insert', async () => {
+      const signed = await signedIn();
+      let at = new Date(Date.now() - 5000);
+      const activate = previousActivation(() => at);
       const ids: string[] = [];
 
       for (let index = 0; index < 24; index++) {
@@ -436,11 +525,12 @@ describe.skipIf(!enabled)(
         .expect(200);
       expect(first.body.items).toHaveLength(20);
       expect(typeof first.body.nextCursor).toBe('string');
-      await request(app.getHttpServer())
-        .post('/v1/onboarding/scouts')
-        .set(signed.authorized)
-        .send({ key: randomUUID(), search, alerts, confirmed: true })
-        .expect(200);
+      at = new Date();
+      await activate.execute(
+        signed.account.id,
+        signed.context['x-scout-browser']!,
+        { key: randomUUID(), search, alerts, confirmed: true },
+      );
       const second = await request(app.getHttpServer())
         .get('/v1/scouts')
         .query({ after: first.body.nextCursor as string })

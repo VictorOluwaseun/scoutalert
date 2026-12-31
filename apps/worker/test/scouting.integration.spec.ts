@@ -115,6 +115,7 @@ describe.skipIf(!enabled)(
         new PostgresScoutActivationUnitOfWork(db),
         new NodeScoutActivationIdentity(),
         () => new Date(),
+        { allowMultipleScouts: true },
       );
       sources = new PostgresSourceRepository(db);
       records = new PostgresScoutingRepository(db);

@@ -1,4 +1,3 @@
-import { readBetaConfiguration } from '@repo/adapters/onboarding';
 import { Module } from '@nestjs/common';
 import {
   PostgresActivatedScoutRepository,
@@ -11,7 +10,10 @@ import {
   ReviewSearchDraft,
   ScoutActivationIdentity,
   ScoutActivationUnitOfWork,
+  type ScoutCreationPolicy,
 } from '@repo/core/onboarding';
+import { ScoutCreationModule } from '../../composition/scout-creation.module.js';
+import { SCOUT_CREATION_POLICY } from '../../config/scout-creation.configuration.js';
 import { SecurityModule } from '../../composition/security.module.js';
 import {
   StorageModule,
@@ -23,7 +25,7 @@ import { ScoutActivationController } from './scout-activation.controller.js';
 
 /** Binds transactional activation without making stateless search review depend on storage. */
 @Module({
-  imports: [SecurityModule, StorageModule, IdentityModule],
+  imports: [SecurityModule, StorageModule, IdentityModule, ScoutCreationModule],
   controllers: [ScoutActivationController],
   providers: [
     ReviewSearchDraft,
@@ -46,21 +48,14 @@ import { ScoutActivationController } from './scout-activation.controller.js';
         ReviewSearchDraft,
         ScoutActivationUnitOfWork,
         ScoutActivationIdentity,
+        SCOUT_CREATION_POLICY,
       ],
       useFactory: (
         review: ReviewSearchDraft,
         uow: ScoutActivationUnitOfWork,
         identity: ScoutActivationIdentity,
-      ) => {
-        const beta = readBetaConfiguration();
-        return new ActivateScout(
-          review,
-          uow,
-          identity,
-          () => new Date(),
-          beta.enabled ? beta.policy : undefined,
-        );
-      },
+        policy: ScoutCreationPolicy,
+      ) => new ActivateScout(review, uow, identity, () => new Date(), policy),
     },
   ],
 })

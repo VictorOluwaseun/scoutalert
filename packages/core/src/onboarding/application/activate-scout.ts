@@ -1,7 +1,8 @@
+import { admitBetaScout, BetaAccessError } from "../domain/beta-access.js";
 import {
-  admitBetaScout,
-  type BetaAccessPolicy,
-} from "../domain/beta-access.js";
+  scoutCreationLimit,
+  type ScoutCreationPolicy,
+} from "./scout-creation.js";
 import { validateScoutAlerts } from "../domain/validate-scout-alerts.js";
 import { ReviewSearchDraft } from "./review-search-draft.js";
 import {
@@ -22,7 +23,9 @@ export class ActivateScout {
     private readonly transactions: ScoutActivationUnitOfWork,
     private readonly identity: ScoutActivationIdentity,
     private readonly now: () => Date,
-    private readonly betaPolicy?: BetaAccessPolicy,
+    private readonly policy: ScoutCreationPolicy = {
+      allowMultipleScouts: false,
+    },
   ) {}
 
   /** Retries return the original receipt; changed inputs under the same key are rejected. */
@@ -55,8 +58,21 @@ export class ActivateScout {
         return existing.receipt;
       }
 
-      if (this.betaPolicy) {
-        await admitBetaScout(records.beta, this.betaPolicy, ownerId);
+      const limit = await scoutCreationLimit(
+        records.usage,
+        ownerId,
+        this.policy,
+      );
+      if (limit === "scout_limit") {
+        throw new ActivationError(limit);
+      }
+
+      if (limit === "active_scout_limit") {
+        throw new BetaAccessError(limit);
+      }
+
+      if (this.policy.beta) {
+        await admitBetaScout(records.beta, this.policy.beta, ownerId);
       }
 
       const at = this.now();

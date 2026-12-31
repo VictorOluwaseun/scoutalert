@@ -65,6 +65,7 @@ describe.skipIf(process.env.SCOUTING_INTEGRATION !== "1")(
         new PostgresScoutActivationUnitOfWork(db),
         new NodeScoutActivationIdentity(),
         () => new Date(),
+        { allowMultipleScouts: true },
       );
       for (let index = 0; index < 3; index++) {
         const scout = await activation.execute(ownerId, "synthetic-browser", {

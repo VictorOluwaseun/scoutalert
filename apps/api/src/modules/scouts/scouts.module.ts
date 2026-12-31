@@ -1,4 +1,5 @@
-import { readBetaConfiguration } from '@repo/adapters/onboarding';
+import { ScoutCreationModule } from '../../composition/scout-creation.module.js';
+import { SCOUT_CREATION_POLICY } from '../../config/scout-creation.configuration.js';
 import {
   PostgresScoutManagementRepository,
   PostgresOpportunityFeedbackRepository,
@@ -9,7 +10,10 @@ import {
   RecordOpportunityFeedback,
   OpportunityFeedbackRepository,
 } from '@repo/core/scouts';
-import { ReviewSearchDraft } from '@repo/core/onboarding';
+import {
+  ReviewSearchDraft,
+  type ScoutCreationPolicy,
+} from '@repo/core/onboarding';
 import { ScoutControlsController } from './scout-controls.controller.js';
 import { Module } from '@nestjs/common';
 import { PostgresActivatedScoutRepository } from '@repo/adapters/onboarding';
@@ -30,7 +34,7 @@ import { ScoutsController } from './scouts.controller.js';
 
 /** Composes authenticated scout catalog reads; storage remains behind an inward repository boundary. */
 @Module({
-  imports: [SecurityModule, StorageModule, IdentityModule],
+  imports: [SecurityModule, StorageModule, IdentityModule, ScoutCreationModule],
   controllers: [ScoutsController, ScoutControlsController],
   providers: [
     {
@@ -41,16 +45,17 @@ import { ScoutsController } from './scouts.controller.js';
     },
     {
       provide: ManageScout,
-      inject: [ScoutManagementRepository],
-      useFactory: (records: ScoutManagementRepository) => {
-        const beta = readBetaConfiguration();
-        return new ManageScout(
+      inject: [ScoutManagementRepository, SCOUT_CREATION_POLICY],
+      useFactory: (
+        records: ScoutManagementRepository,
+        policy: ScoutCreationPolicy,
+      ) =>
+        new ManageScout(
           records,
           new ReviewSearchDraft(),
           () => new Date(),
-          beta.enabled ? beta.policy : undefined,
-        );
-      },
+          policy.beta,
+        ),
     },
     {
       provide: OpportunityFeedbackRepository,
