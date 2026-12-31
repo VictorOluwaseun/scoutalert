@@ -24,9 +24,11 @@ IAM access restriction no longer blocks this setup.
 
 Production preflight passed: all seven services are running, API/web/PostgreSQL/
 Redis report healthy, required deployment files exist, HTTPS succeeds through
-the local Caddy edge, and the host has 23 GiB free. The workflow still needs to
-be committed and pushed to `main`; its first successful Actions run is the
-remaining end-to-end verification.
+the local Caddy edge, and the host had 23 GiB free. The first automatic deployment
+succeeded on 21 November 2026 at commit `6daadee`, in
+[Actions run 44851196728](https://github.com/VictorOluwaseun/scoutalert/actions/runs/44851196728).
+Its initial architecture-check dependency error was fixed by running that check
+inside the Docker build after dependencies are installed.
 
 The following is the setup reference for recreating this access in a fresh
 account or stack. Do not rerun the CREATE change set against the existing stack.
@@ -91,7 +93,9 @@ have SHA-256 checks checked before execution.
 
 The initialized, full-beta host must already have `/opt/scoutalert/compose.yaml`,
 `.env`, `host.env`, `backup.sh`, and runtime secret files. The API, web, Caddy,
-PostgreSQL, Redis and Temporal must be running. This workflow does not launch
+PostgreSQL and Redis must be running. With `/opt/scoutalert/temporal-on-vicmac`,
+the AWS worker and Temporal must both be stopped. Without the marker, AWS
+Temporal must be running. This workflow does not launch
 the beta from website-only mode or provision a fresh server.
 
 Before downtime, the host validates the release, pulls images, and requires a
@@ -106,7 +110,66 @@ downtime while migrations and startup run.
 The host's runtime secrets, provider budgets, Compose configuration and data
 services are not changed. Infrastructure changes (including Compose, Caddy,
 Temporal schema and secret changes) still require an explicit host rollout.
+The health-monitor script and its systemd service/timer are installed by each
+deployment from the same checksum-verified release payload.
 Application database migrations ship in the API image and run automatically.
+
+## Health monitoring after deployment
+
+`scoutalert-health.timer` runs a bounded check about once a minute (60 seconds
+after the previous check finishes). It starts three minutes after host boot;
+each successful deployment also receives a three-minute grace period. Three
+consecutive unhealthy samples trigger one automatic rollback to the application
+images verified healthy immediately before deployment. A healthy sample, a probe
+error, a dependency outage, or a gap of three minutes resets the failure count.
+
+Checks cover API/web Docker health, Caddy and worker container liveness, application
+restart-count increases, and HTTPS `/onboarding` through the local Caddy edge
+with redirects followed. PostgreSQL and Redis must be healthy. The monitor
+probes Temporal only when AWS hosts it. With the vicmac marker, a running
+AWS scheduler or worker blocks recovery. A separate user timer watches the
+home scheduler, which is outside the scope of application image rollback.
+An infrastructure outage is recorded and suppresses application rollback.
+These are availability checks, not detection of every functional bug, failed
+email delivery, or a worker that is alive but stuck processing work.
+
+The monitor and deploy script share `/opt/scoutalert/deploy.lock`, so checks
+cannot race migrations or image replacement. A manually changed `.env` image
+reference or container image suppresses recovery until a new deployment
+registers the release. A worker paused before deployment remains paused.
+Pause the monitor before intentionally stopping a currently monitored worker.
+
+Rollback checks that the previous images remain on disk, stops the worker if
+needed, replaces only the three image settings, and starts API/web/Caddy and
+the expected worker. It verifies recovery and updates `current-release` to a
+recovery directory. Runtime secrets, host settings, data-service containers and
+database schemas are preserved. A durable attempt marker is written **before**
+container changes: there is at most one recovery attempt for each deployment,
+even after a crash or reboot. A failed/interrupted rollback requires manual
+intervention. After successful rollback, health checks continue but cannot
+cascade through progressively older releases; a new deployment rearms recovery.
+
+Monitor state and receipts are stored in owner-only
+`/opt/scoutalert/health-monitor-state.json`. Logs stay in the systemd journal;
+this change does not configure email/Slack notifications. Inspect it with:
+
+```sh
+systemctl status scoutalert-health.timer
+journalctl -u scoutalert-health.service --since '1 hour ago'
+python3 -m json.tool /opt/scoutalert/health-monitor-state.json
+```
+
+For maintenance, `touch /opt/scoutalert/monitor-paused`; remove that file to
+resume. Do not manually clear the recovery-attempt marker to force repeated
+rollbacks. Keep the current and predecessor images on disk. A host-level
+monitor cannot repair a stopped/unreachable EC2 host or detect external DNS
+and internet-routing failures; these require separate external monitoring.
+
+Deployment registration captures only a healthy predecessor. If the current
+release is unhealthy, its already-recorded working fallback is retained.
+Without a verified predecessor, checks report the problem but do not guess
+which image to restore. Backward-compatible migrations remain mandatory: an
+image rollback does not restore the database backup or reverse schema changes.
 
 ## Failures and recovery
 
@@ -138,5 +201,7 @@ python3 -m unittest discover -s infrastructure/production -p 'test_*.py'
 
 Tests use disposable host directories and command doubles: they cover image
 validation, backup/downtime ordering, paused workers, migration and health-check
-failures, image restoration, and SSM terminal states. They make no cloud or
-provider requests. The first actual Actions run remains the end-to-end check.
+failures, image restoration, SSM terminal states, consecutive failure detection,
+grace periods, shared OS locking, manual overrides, and durable one-shot recovery.
+They make no cloud or provider requests. The monitor also supports a read-only
+`python3 /opt/scoutalert/health-monitor.py probe` for host compatibility checks.

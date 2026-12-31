@@ -77,7 +77,10 @@ def deploy(outputs, environment):
     with tempfile.TemporaryDirectory() as directory:
         manifest_path = Path(directory) / "images.env"
         manifest_path.write_text(manifest)
-        for path in (script, manifest_path):
+        monitor_files = tuple(script.with_name(name) for name in (
+            "health-monitor.py", "install-monitor.sh", "scoutalert-health.service", "scoutalert-health.timer",
+        ))
+        for path in (script, manifest_path, *monitor_files):
             uri = f"{prefix}/{path.name}"
             aws("s3", "cp", str(path), uri, "--sse", "AES256", "--only-show-errors")
             commands.append(f"aws s3 cp {shlex.quote(uri)} {path.name} --region {shlex.quote(environment['AWS_REGION'])} --only-show-errors")

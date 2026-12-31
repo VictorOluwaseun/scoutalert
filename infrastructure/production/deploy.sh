@@ -18,6 +18,8 @@ release_dir=$(dirname "$manifest")
 previous_env="$release_dir/previous.env"
 candidate_env="$release_dir/candidate.env"
 cp .env "$previous_env"
+test ! -f current-release || cp current-release "$release_dir/previous-release"
+test ! -f health-monitor-state.json || cp health-monitor-state.json "$release_dir/previous-monitor-state.json"
 
 # Preserve every existing host setting, replacing only the three image references.
 python3 - "$manifest" .env "$candidate_env" <<'PY'
@@ -43,7 +45,18 @@ compose=(docker compose -f "$deployment_root/compose.yaml")
 candidate=("${compose[@]}" --env-file "$candidate_env")
 "${candidate[@]}" config --quiet
 # Fail before downtime unless the existing API/web and supporting services run.
-for service in api web caddy postgres redis temporal; do
+required=(api web caddy postgres redis)
+if [ -e temporal-on-vicmac ]; then
+  for service in temporal worker; do
+    test -z "$("${compose[@]}" ps --status running -q "$service")" || {
+      echo "Conflicting cloud service while vicmac owns scheduling: $service" >&2
+      exit 1
+    }
+  done
+else
+  required+=(temporal)
+fi
+for service in "${required[@]}"; do
   test -n "$("${compose[@]}" ps --status running -q "$service")" || {
     echo "Required production service is not running: $service" >&2
     exit 1
@@ -56,6 +69,20 @@ aws ecr get-login-password --region "$AWS_REGION" |
   docker login --username AWS --password-stdin 109837541388.dkr.ecr.eu-north-1.amazonaws.com
 "${candidate[@]}" pull api web worker
 bash ./backup.sh
+bash "$release_dir/install-monitor.sh"
+python3 "$release_dir/health-monitor.py" prepare "$release_dir" "$worker_was_running"
+
+# Restore a metadata file atomically, including its original absence.
+restore_metadata() {
+  local source=$1
+  local destination=$2
+  if [ ! -f "$source" ]; then
+    rm -f "$destination"
+    return
+  fi
+  cp "$source" "$destination.restore"
+  mv "$destination.restore" "$destination"
+}
 
 # Restore application images on any failure after downtime begins. Applied database
 # migrations are deliberately never reversed; expand/contract changes are required.
@@ -69,6 +96,8 @@ rollback() {
   fi
   cp "$previous_env" .env.restore
   mv .env.restore .env
+  restore_metadata "$release_dir/previous-release" current-release
+  restore_metadata "$release_dir/previous-monitor-state.json" health-monitor-state.json
   "${compose[@]}" up -d --no-deps --wait --wait-timeout 180 api web
   if [ "$worker_was_running" = true ]; then
     "${compose[@]}" up -d --no-deps worker
@@ -106,6 +135,7 @@ site_host=$(sed -n 's/^SCOUTALERT_HOST=//p' .env)
 site_host=${site_host:-scoutalert.app}
 curl --fail --silent --show-error --retry 5 --retry-delay 3 --retry-all-errors \
   --connect-timeout 5 --max-time 15 --resolve "$site_host:443:127.0.0.1" "https://$site_host/" > /dev/null
-trap - ERR
 printf '%s\n' "$release_dir" > "$deployment_root/current-release"
+python3 "$release_dir/health-monitor.py" activate "$release_dir" "$worker_was_running"
+trap - ERR
 echo 'Application deployment and health checks passed.'
