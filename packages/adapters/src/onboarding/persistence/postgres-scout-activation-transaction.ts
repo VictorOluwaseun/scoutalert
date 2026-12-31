@@ -1,4 +1,5 @@
 import { PostgresBetaAdmissionRecords } from "./postgres-beta-admission.js";
+import { PostgresScoutUsageRepository } from "./postgres-scout-usage.js";
 import type { Kysely } from "kysely";
 import type {
   ActivatedScout,
@@ -12,9 +13,11 @@ export class PostgresScoutActivationTransaction implements ScoutActivationTransa
   /** Receives a transaction client; no method escapes to the shared pool. */
   constructor(private readonly db: Kysely<ScoutAlertDatabase>) {
     this.beta = new PostgresBetaAdmissionRecords(db);
+    this.usage = new PostgresScoutUsageRepository(db);
   }
 
   readonly beta: PostgresBetaAdmissionRecords;
+  readonly usage: PostgresScoutUsageRepository;
 
   /** Locks the verified owner, serializing concurrent activation retries without duplicate scouts. */
   async lockOwner(ownerId: string): Promise<void> {

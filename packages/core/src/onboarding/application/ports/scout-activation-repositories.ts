@@ -1,4 +1,5 @@
 import type { BetaAdmissionRecords } from "../../domain/beta-access.js";
+import type { ScoutUsageRepository } from "../scout-creation.js";
 import type {
   ActivatedScout,
   ScoutActivation,
@@ -6,6 +7,8 @@ import type {
 
 /** Scoped repositories sharing a transaction and owner lock for one activation. */
 export interface ScoutActivationTransaction {
+  /** Account usage read after acquiring the owner lock, including paused scouts. */
+  usage: ScoutUsageRepository;
   /** Transaction-bound beta admission, used when cohort limits are enabled. */
   beta: BetaAdmissionRecords;
   /** Locks a verified owner before reading idempotency state or creating an owned scout. */

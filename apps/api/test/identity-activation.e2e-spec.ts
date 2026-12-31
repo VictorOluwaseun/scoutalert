@@ -86,6 +86,7 @@ class FailingOutboxUnitOfWork extends ScoutActivationUnitOfWork {
     return this.actual.run((records) =>
       operation({
         beta: records.beta,
+        usage: records.usage,
         lockOwner: (owner) => records.lockOwner(owner),
         findRequest: (owner, key) => records.findRequest(owner, key),
         claimDraft: (...args) => records.claimDraft(...args),
