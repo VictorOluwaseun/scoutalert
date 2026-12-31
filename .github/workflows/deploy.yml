@@ -41,6 +41,14 @@ jobs:
         env:
           DEPLOY_ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
 
+      - name: Build portable discovery code for vicmac
+        run: |
+          npm install --prefix "$RUNNER_TEMP/native-tools" --no-fund --no-audit node@24.22.3 pnpm@11.25.0
+          export PATH="$RUNNER_TEMP/native-tools/node_modules/.bin:$PATH"
+          pnpm install --frozen-lockfile --filter worker...
+          pnpm --filter worker... -r build
+          python3 -B infrastructure/production/vicmac/worker_bundle.py "$RUNNER_TEMP/native-worker" "$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
       - name: Authenticate to AWS
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
@@ -101,6 +109,7 @@ jobs:
           cache-to: type=gha,scope=production-worker,mode=max
 
       - name: Deploy and wait for production health
+        id: aws_release
         env:
           GH_TOKEN: ${{ github.token }}
           API_IMAGE: ${{ steps.production.outputs.ApiRepository }}@${{ steps.api.outputs.digest }}
@@ -111,3 +120,9 @@ jobs:
           current_main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           test "$current_main" = "$GITHUB_SHA" || { echo 'A newer main commit exists; skipping this release.'; exit 0; }
           python3 infrastructure/production/publish-release.py deploy "$RUNNER_TEMP/stack.json"
+          echo 'deployed=true' >> "$GITHUB_OUTPUT"
+
+      - name: Promote discovery to vicmac and verify scheduled delivery
+        if: steps.aws_release.outputs.deployed == 'true'
+        run: |
+          python3 -B infrastructure/production/publish-release.py native "$RUNNER_TEMP/stack.json" "$RUNNER_TEMP/native-worker"
