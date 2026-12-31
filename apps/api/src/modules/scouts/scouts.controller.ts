@@ -9,6 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ListScouts, type ScoutCursor } from '@repo/core/scouts';
+import { ReadScoutCreationLimit } from '@repo/core/onboarding';
 import { ReadOpportunityFeed } from '@repo/core/scouting';
 import { z } from 'zod';
 import {
@@ -66,6 +67,8 @@ export class ScoutsController {
   constructor(
     @Inject(ListScouts) private readonly listScouts: ListScouts,
     @Inject(ReadOpportunityFeed) private readonly feed: ReadOpportunityFeed,
+    @Inject(ReadScoutCreationLimit)
+    private readonly creation: ReadScoutCreationLimit,
   ) {}
 
   /** Binds the owner to the verified session and returns a private, bounded page with safe account markers. */
@@ -78,10 +81,13 @@ export class ScoutsController {
       throw new BadRequestException({ code: 'invalid_cursor' });
     }
 
-    const page = await this.listScouts.execute(
-      request.account.id,
-      decodeCursor(parsed.data.after),
-    );
+    const [page, scoutCreationLimit] = await Promise.all([
+      this.listScouts.execute(
+        request.account.id,
+        decodeCursor(parsed.data.after),
+      ),
+      this.creation.execute(request.account.id),
+    ]);
 
     return {
       ...(await this.feed.execute(
@@ -89,6 +95,7 @@ export class ScoutsController {
         page.items.map((scout) => scout.id),
       )),
       account: { id: request.account.id, email: request.account.email },
+      scoutCreationLimit,
       items: page.items,
       nextCursor: page.next
         ? Buffer.from(JSON.stringify(page.next)).toString('base64url')

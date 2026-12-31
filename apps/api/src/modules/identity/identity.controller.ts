@@ -15,6 +15,7 @@ import {
   VerifyEmailCode,
 } from '@repo/core/identity';
 import type { Request } from 'express';
+import { ReadScoutCreationLimit } from '@repo/core/onboarding';
 import { z } from 'zod';
 import { WebRequestGuard } from '../../shared/guards/web-request.guard.js';
 
@@ -33,15 +34,23 @@ export class IdentityController {
     @Inject(RequestEmailCode) private readonly requestCode: RequestEmailCode,
     @Inject(VerifyEmailCode) private readonly verifyCode: VerifyEmailCode,
     @Inject(AccountAccess) private readonly access: AccountAccess,
+    @Inject(ReadScoutCreationLimit)
+    private readonly creation: ReadScoutCreationLimit,
   ) {}
 
   /** Returns browser-scoped proof recovery and current authorized account, never session secrets. */
   @Get('context')
-  context(@Req() request: Request) {
-    return this.access.context(
+  async context(@Req() request: Request) {
+    const context = await this.access.context(
       request.get('x-scout-browser')!,
       request.get('x-scout-session') ?? null,
     );
+    return {
+      ...context,
+      scoutCreationLimit: context.account
+        ? await this.creation.execute(context.account.id)
+        : null,
+    };
   }
 
   /** Uses the same neutral receipt for a new or existing email owner. */

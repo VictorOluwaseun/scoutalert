@@ -247,6 +247,7 @@ describe.skipIf(!enabled)(
         .set(signed.authorized)
         .expect(200);
       expect(page.body.account).toEqual(signed.account);
+      expect(page.body.scoutCreationLimit).toBe('scout_limit');
       expect(page.body.items.map((item: { id: string }) => item.id)).toEqual([
         id,
       ]);
@@ -263,6 +264,7 @@ describe.skipIf(!enabled)(
         .set(other.authorized)
         .expect(200);
       expect(empty.body.items).toEqual([]);
+      expect(empty.body.scoutCreationLimit).toBeNull();
       expect(empty.body.account).toEqual(other.account);
       const web = await request(app.getHttpServer())
         .get(`/v1/discovery?ownerId=${signed.account.id}`)
@@ -357,6 +359,17 @@ describe.skipIf(!enabled)(
         .send(input)
         .expect(200);
       expect(paused.body).toMatchObject({ status: 'paused', version: 2 });
+      const context = await request(app.getHttpServer())
+        .get('/v1/identity/context')
+        .set(signed.authorized)
+        .expect(200);
+      expect(context.body.scoutCreationLimit).toBe('scout_limit');
+      const blocked = await request(app.getHttpServer())
+        .post('/v1/onboarding/scouts')
+        .set(signed.authorized)
+        .send({ key: randomUUID(), search, alerts, confirmed: true })
+        .expect(409);
+      expect(blocked.body.code).toBe('scout_limit');
       const retry = await request(app.getHttpServer())
         .post(endpoint)
         .set(signed.authorized)
@@ -524,6 +537,7 @@ describe.skipIf(!enabled)(
         .set(signed.authorized)
         .expect(200);
       expect(first.body.items).toHaveLength(20);
+      expect(first.body.scoutCreationLimit).toBe('scout_limit');
       expect(typeof first.body.nextCursor).toBe('string');
       at = new Date();
       await activate.execute(

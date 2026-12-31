@@ -16,6 +16,7 @@ import {
 } from '@repo/core/identity';
 import { EmailProvider, EmailTemplates } from '@repo/core/notifications';
 import { EmailModule } from '../../composition/email.module.js';
+import { ScoutCreationModule } from '../../composition/scout-creation.module.js';
 import { SecurityModule } from '../../composition/security.module.js';
 import {
   StorageModule,
@@ -33,7 +34,7 @@ import { IdentityController } from './identity.controller.js';
 
 /** Composes one identity implementation used by every account-scoped product feature. */
 @Module({
-  imports: [SecurityModule, StorageModule, EmailModule],
+  imports: [SecurityModule, StorageModule, EmailModule, ScoutCreationModule],
   controllers: [IdentityController],
   providers: [
     {
