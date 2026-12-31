@@ -180,9 +180,17 @@ async function checkConnection() {
     cookies.get("scout-session") ?? cookies.get("__Host-scout-session");
   assert.ok(sessionToken);
   assert.equal(html.includes(sessionToken), false);
+  const production = cookies.has("__Host-scout-session");
+  assert.equal(html.includes("See sample opportunities"), !production);
+  assert.doesNotMatch(html, /Fictional examples · No live search results/);
   const examples = await readPage("/dashboard/examples?category=services");
-  assert.equal(examples.status, 200);
-  assert.match(await examples.text(), /Illustrative opportunities/);
+  assert.equal(examples.status, production ? 404 : 200);
+  assert.equal(
+    (await examples.text()).includes(
+      "Fictional examples · No live search results",
+    ),
+    !production,
+  );
   const changePath = `/api/scouts/${saved.body.id}/change`;
   const pause = {
     key: randomUUID(),

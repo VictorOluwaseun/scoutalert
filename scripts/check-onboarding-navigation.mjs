@@ -6,6 +6,9 @@ const require = createRequire(
 );
 const { chromium } = require("playwright");
 const origin = process.env.SCOUTALERT_WEB_ORIGIN ?? "http://localhost:3030";
+const production =
+  process.env.NODE_ENV === "production" ||
+  new URL(origin).hostname === "scoutalert.app";
 const browser = await chromium.launch({ headless: true, channel: "chrome" });
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
 const errors = [];
@@ -57,6 +60,27 @@ try {
   await page.goto(new URL("/onboarding?step=verify", origin).href);
   await page.waitForURL("**step=email");
   await sendCode.waitFor();
+
+  await page.goto(new URL("/onboarding?step=review", origin).href);
+  await page.getByRole("button", { name: "Continue to account" }).waitFor();
+  const samples = page.getByRole("button", {
+    name: "See sample opportunities",
+  });
+  const disclaimer = page.getByText(
+    "Fictional examples · No live search results",
+  );
+  assert.equal(await samples.count(), production ? 0 : 1);
+  assert.equal(await disclaimer.count(), 0);
+  if (production) {
+    await page.goto(new URL("/onboarding?step=explore", origin).href);
+    await goal.waitFor();
+    assert.equal(await goal.inputValue(), original);
+    assert.equal(await disclaimer.count(), 0);
+  } else {
+    await samples.click();
+    await page.waitForURL("**step=explore");
+    await disclaimer.waitFor();
+  }
 
   await page.goto(new URL("/onboarding?step=goal&new=1", origin).href);
   await goal.fill("Design work");
@@ -126,7 +150,9 @@ try {
   await page.reload();
   await start.waitFor();
   await page
-    .getByText(/email you weekly when there are new matches/i)
+    .getByText(
+      /weekly digest can include new matches and one reminder per match/i,
+    )
     .waitFor();
   assert.equal(await page.getByRole("checkbox").count(), 0);
   assert.equal(attempts.length, 0);
