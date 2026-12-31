@@ -1,0 +1,26 @@
+[Unit]
+Description=ScoutAlert private PostgreSQL cluster for Temporal
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+WorkingDirectory=%h/.local/share/scoutalert/temporal
+Environment=LD_LIBRARY_PATH=%h/.local/share/scoutalert/temporal/pgsql/usr/lib/x86_64-linux-gnu
+Environment=LOCPATH=%h/.local/share/scoutalert/temporal/locale
+ExecStart=%h/.local/share/scoutalert/temporal/pgsql/usr/lib/postgresql/18/bin/postgres -D %h/.local/share/scoutalert/temporal/data
+KillSignal=SIGINT
+KillMode=mixed
+TimeoutStartSec=5min
+TimeoutStopSec=2min
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=yes
+UMask=0077
+Nice=5
+CPUWeight=60
+CPUQuota=100%
+MemoryHigh=768M
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,24 @@
+[Unit]
+Description=ScoutAlert native Temporal server
+Wants=scoutalert-temporal-db.service
+After=scoutalert-temporal-db.service
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/.local/share/scoutalert/temporal
+EnvironmentFile=%h/.config/scoutalert/temporal.env
+Environment=GOMAXPROCS=2 GOMEMLIMIT=1100MiB
+ExecStart=%h/.local/share/scoutalert/temporal/temporal-server --config-file config/scoutalert.yaml --allow-no-auth start
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=90s
+NoNewPrivileges=yes
+UMask=0077
+Nice=5
+CPUWeight=60
+CPUQuota=125%
+MemoryHigh=1536M
+MemoryMax=2G
+
+[Install]
+WantedBy=default.target
