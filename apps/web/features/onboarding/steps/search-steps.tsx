@@ -2,6 +2,10 @@ import { AuthorizationFields } from "../components/authorization-fields";
 import { Button } from "@repo/ui/components/button";
 import { Icon } from "@repo/ui/components/icon";
 import { categories, arrangementLabels, categoryLabels } from "../fixtures";
+import {
+  opportunitySamplesEnabled,
+  opportunitySamplesLabel,
+} from "../opportunity-samples";
 import type { Arrangement, StepProps } from "../types";
 import {
   Choice,
@@ -447,10 +451,12 @@ export function ReviewStep({
             Continue to account
             <Icon name="arrowRight" size={17} />
           </Button>
-          <Button variant="ghost" onClick={explore}>
-            <Icon name="eye" size={17} />
-            Explore example opportunities
-          </Button>
+          {opportunitySamplesEnabled && (
+            <Button type="button" variant="ghost" onClick={explore}>
+              <Icon name="eye" size={17} />
+              {opportunitySamplesLabel}
+            </Button>
+          )}
         </div>
       </form>
     </section>

@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { Icon } from "@repo/ui/components/icon";
 import { Brand } from "../onboarding/components/brand";
+import { opportunitySamplesDisclaimer } from "../onboarding/opportunity-samples";
 import { previewScenarios, previewScouts } from "./fixtures";
 import { usePreview } from "./preview-context";
 
@@ -24,7 +25,7 @@ export function PreviewShell({ children }: { children: ReactNode }) {
       <div className="dp-preview-bar">
         <div>
           <strong>Design preview</strong>
-          <span>Fictional examples. Changes reset on refresh.</span>
+          <span>{opportunitySamplesDisclaimer}. Changes reset on refresh.</span>
         </div>
         <label className="dp-scenario">
           Preview state

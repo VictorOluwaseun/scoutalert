@@ -9,6 +9,8 @@ import { Brand } from "./components/brand";
 import { ScoutIllustration } from "./components/scout-illustration";
 import { ScoutSummary } from "./components/scout-summary";
 import { OpportunityPreview } from "./components/opportunity-preview";
+import { OpportunitySamplesLink } from "./components/opportunity-samples-link";
+import { opportunitySamplesEnabled } from "./opportunity-samples";
 import { FocusStep, PreferencesStep, ReviewStep } from "./steps/search-steps";
 import { QuickBrief } from "./steps/quick-brief";
 import { AccountStep } from "./steps/account-step";
@@ -449,7 +451,7 @@ export function OnboardingExperience() {
               signOut={() => void accountSetup.signOut()}
             />
           )}
-          {isExploring && (
+          {opportunitySamplesEnabled && isExploring && (
             <OpportunityPreview
               draft={draft}
               guest={guest}
@@ -507,18 +509,19 @@ export function OnboardingExperience() {
                   Create another scout
                 </Button>
               </div>
-              <Link
+              <OpportunitySamplesLink
                 className="scout-ready-example-link"
-                href={`/dashboard/examples?category=${accountSetup.receipt?.search.category ?? "employment"}`}
-              >
-                Preview example opportunities
-              </Link>
+                category={accountSetup.receipt?.search.category}
+              />
             </section>
           )}
         </div>
         {isEntry && <ScoutIllustration />}
         {!isEntry && !isReady && (
-          <ScoutSummary draft={draft} showExample={!isAccount} />
+          <ScoutSummary
+            draft={draft}
+            showExample={opportunitySamplesEnabled && !isAccount}
+          />
         )}
       </main>
       <footer className="scout-footer">

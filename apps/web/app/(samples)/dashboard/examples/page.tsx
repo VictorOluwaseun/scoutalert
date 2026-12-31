@@ -1,19 +1,24 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { Icon } from "@repo/ui/components/icon";
 import { DashboardShell } from "@/features/scouts/dashboard-shell";
 import { OpportunityPreview } from "@/features/onboarding/components/opportunity-preview";
+import { opportunitySamplesEnabled } from "@/features/onboarding/opportunity-samples";
 import { readScoutDashboard } from "@/server/api-client/scout-api";
 import type { Category } from "@/features/onboarding/types";
 
-export const metadata = { title: "Example opportunities · ScoutAlert" };
+export const metadata = { title: "Sample opportunities · ScoutAlert" };
 
-/** Keeps the fictional preview separate from account results and guards it with the same durable session. */
+/** Keep this route outside the dashboard loading boundary so production can return 404 before streaming. */
 export default async function ExamplesPage({
   searchParams,
 }: {
   searchParams: Promise<{ category?: string }>;
 }) {
+  if (!opportunitySamplesEnabled) {
+    notFound();
+  }
+
   const result = await readScoutDashboard();
 
   if (result.status === "signed_out") {

@@ -1,6 +1,6 @@
 # Discovery experience preview
 
-Open [`/preview/discovery`](http://localhost:3030/preview/discovery) with the web app running. This is a public, fictional design preview of the broader discovery experience. It does not read accounts, execute searches, call models, send email or mutate real scouts. The connected dashboard remains at `/dashboard`.
+Open [`/preview/discovery`](http://localhost:3030/preview/discovery) in development. This fictional workspace and its detail pages return HTTP 404 in production. The preview does not read accounts, execute searches, call models, send email or mutate real scouts. The connected dashboard remains at `/dashboard`.
 
 ## Review flow
 

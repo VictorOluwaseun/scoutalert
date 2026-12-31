@@ -1,3 +1,4 @@
+import { opportunitySamplesEnabled } from "./opportunity-samples";
 import type { Stage } from "./types";
 
 const stages: readonly Stage[] = [
@@ -13,7 +14,7 @@ const stages: readonly Stage[] = [
 
 /** Resolves only known onboarding steps from an untrusted URL parameter. */
 export function stageFromRoute(value: string | null): Stage | null {
-  if (value === null) {
+  if (value === null || (value === "explore" && !opportunitySamplesEnabled)) {
     return "goal";
   }
 

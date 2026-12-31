@@ -47,6 +47,10 @@ Against a running web release, check the root redirect and SEO route policy with
 SCOUTALERT_WEB_ORIGIN=http://localhost:3030 node scripts/check-web-entry.mjs
 ```
 
+Set `NODE_ENV=production` when checking a local production build. Production
+omits the sample links and returns HTTP 404 for both `/dashboard/examples`
+and `/preview/discovery`. The guest `explore` step returns to the brief.
+
 Also verify in a fresh browser session that `/` opens the goal form directly and
 that advancing and browser Back preserve the original onboarding behavior.
 
@@ -61,7 +65,7 @@ Presentation components, the draft view model, fixtures, and browser draft recov
 
 The account screen requests and verifies a code from the configured email provider. Sessions use HttpOnly cookies. Scout saving, configured Greenhouse/Freelancer discovery and scheduled Mailpit digests are connected. Results identify their sources and unresolved fit criteria.
 
-Activation opens [the dashboard](http://localhost:3030/dashboard), which server-renders account-owned scouts, confirmed briefs, alert choices, current discovery status and real opportunity evidence. Returning users can use `/sign-in` without repeating onboarding. The optional `/dashboard/examples` preview remains fictional. Read [the dashboard notes](features/scouts/README.md) for ownership, paging and UI boundaries.
+Activation opens [the dashboard](http://localhost:3030/dashboard), which server-renders account-owned scouts, confirmed briefs, alert choices, current discovery status and real opportunity evidence. Returning users can use `/sign-in` without repeating onboarding. In development, “See sample opportunities” opens a separate page labelled as fictional. Read [the dashboard notes](features/scouts/README.md) for ownership, paging and UI boundaries.
 
 Read [the onboarding notes](features/onboarding/README.md) for the flow, preview boundaries, and verification checklist.
 

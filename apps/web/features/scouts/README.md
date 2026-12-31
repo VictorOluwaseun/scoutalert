@@ -16,7 +16,7 @@ All personal API responses disable caching. Server fetches use `no-store`; cooki
 
 “Add a scout” explicitly starts an empty onboarding draft and clears the prior activation retry key. It preserves the verified account. New scouts can use the same brief without accidentally recovering the previous scout's completed save request.
 
-`/dashboard/examples` is an optional, separately labelled fictional preview. It has no editing control for a saved scout. Example bookmarks are held in component memory and reset on leaving; they never modify real records.
+`/dashboard/examples` is a signed-in sample page for development. It labels fictional listings on the page itself. Production hides the link and returns HTTP 404 for direct visits. Sample bookmarks reset on leaving and never modify saved scouts.
 
 Verification covers real Mailpit sign-in, account isolation, absent sessions, malformed cursors, tied timestamps across pages, a newer insert between pages, server rendering without credentials, completion navigation, fresh setup, example filters, sign-out and responsive layout. See [connected onboarding](../../../../docs/engineering/scoutalert-connected-onboarding.md) for local services and commands.
 

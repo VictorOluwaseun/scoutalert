@@ -4,6 +4,10 @@ import { Icon } from "@repo/ui/components/icon";
 import { Brand } from "./components/brand";
 import { RotatingHeadline } from "./components/rotating-headline";
 import { ScoutIllustration } from "./components/scout-illustration";
+import {
+  opportunitySamplesEnabled,
+  opportunitySamplesLabel,
+} from "./opportunity-samples";
 
 /** Publishes the product introduction without requesting identity or starting discovery before beta activation. */
 export function WebsitePreview() {
@@ -31,21 +35,19 @@ export function WebsitePreview() {
           </p>
           <p className="scout-lede">
             We’re getting ready to welcome our first scouts. Sign-in, live
-            searches, and email alerts aren’t available yet. Take a look around
-            the example workspace while we prepare the beta.
+            searches, and email alerts aren’t available yet.
           </p>
           <div className="scout-ready-actions">
-            <Link className={buttonVariants()} href="/preview/discovery">
-              Explore example workspace
-              <Icon name="arrowRight" size={17} />
-            </Link>
+            {opportunitySamplesEnabled && (
+              <Link className={buttonVariants()} href="/preview/discovery">
+                {opportunitySamplesLabel}
+                <Icon name="arrowRight" size={17} />
+              </Link>
+            )}
             <a className="scout-text-button" href="mailto:info@scoutalert.app">
               Contact us
             </a>
           </div>
-          <p className="scout-subtle">
-            The preview uses fictional opportunities. No account needed.
-          </p>
         </section>
         <ScoutIllustration />
       </main>

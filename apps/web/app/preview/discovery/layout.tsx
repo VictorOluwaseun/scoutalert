@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
+import { opportunitySamplesEnabled } from "@/features/onboarding/opportunity-samples";
 import { PreviewProvider } from "@/features/discovery-preview/preview-context";
 import { PreviewShell } from "@/features/discovery-preview/preview-shell";
 import "@/features/discovery-preview/discovery-preview.css";
@@ -15,6 +17,10 @@ export default function DiscoveryPreviewLayout({
 }: {
   children: ReactNode;
 }) {
+  if (!opportunitySamplesEnabled) {
+    notFound();
+  }
+
   return (
     <PreviewProvider>
       <PreviewShell>{children}</PreviewShell>

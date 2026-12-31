@@ -2,6 +2,7 @@ import "./dashboard-overview.css";
 import Link from "next/link";
 import { buttonVariants } from "@repo/ui/components/button";
 import { Icon } from "@repo/ui/components/icon";
+import { OpportunitySamplesLink } from "@/features/onboarding/components/opportunity-samples-link";
 import { OpportunityFeedbackControls } from "./opportunity-feedback";
 import { OpportunityCard } from "./opportunity-card";
 import { OpportunityResults } from "./opportunity-results";
@@ -90,7 +91,6 @@ export function Dashboard({
       scout.status === "active" &&
       (scout.discovery === "pending" || scout.discovery === "searching"),
   );
-  const examplesCategory = page.items[0]?.search.category ?? "employment";
 
   return (
     <DashboardShell account={page.account}>
@@ -230,15 +230,10 @@ export function Dashboard({
                       : "View your scouts"
                     : "Create your first scout"}
                 </Link>
-                <Link
+                <OpportunitySamplesLink
                   className="dashboard-text-link"
-                  href={`/dashboard/examples?category=${examplesCategory}`}
-                >
-                  Preview example opportunities
-                </Link>
-                <span className="dashboard-example-note">
-                  Fictional examples · No live search results
-                </span>
+                  category={page.items[0]?.search.category}
+                />
               </div>
             </OpportunityResults>
             {page.hiddenOpportunities.length > 0 && (

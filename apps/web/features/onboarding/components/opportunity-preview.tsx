@@ -8,6 +8,7 @@ import {
   arrangementLabels,
   type ExampleOpportunity,
 } from "../fixtures";
+import { opportunitySamplesDisclaimer } from "../opportunity-samples";
 import type { ScoutDraft } from "../types";
 
 /** A fictional result card with reversible local saving and explicit evidence gaps. */
@@ -123,9 +124,8 @@ export function OpportunityPreview({
       <div className="scout-example-banner">
         <Icon name="eye" size={20} />
         <p>
-          <strong>Illustrative opportunities</strong>These fictional examples
-          haven’t been matched to your brief. This preview does not run a
-          search.
+          <strong>{opportunitySamplesDisclaimer}</strong>
+          These listings haven’t been matched to your brief.
         </p>
       </div>
       <div className="scout-preview-toolbar">
