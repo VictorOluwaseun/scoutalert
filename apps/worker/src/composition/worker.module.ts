@@ -158,7 +158,10 @@ export const WORKER_RESOURCES = Symbol("WORKER_RESOURCES");
         const redis = config.REDIS_URL
           ? createRedisClient(config.REDIS_URL)
           : null;
-        await redis?.connect();
+        // Discovery can start while the optional Ashby feed cache reconnects through its private tunnel.
+        void redis?.connect().catch(() => {
+          console.warn("ScoutAlert public feed cache is reconnecting.");
+        });
         const http = new PublicHttpRepository();
         const sourceDocuments = new SourceDocumentRouter(
           new PublicSourceDocumentRepository(
